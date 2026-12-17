@@ -1,0 +1,58 @@
+{
+  "name": "sakib-gait-analyzer",
+  "productName": "Sakib Gait Analyzer",
+  "version": "1.0.0",
+  "description": "Sakib Gait Analyzer - AI video-based gait and movement pattern analysis for physiotherapy and clinical assessment. Copyright © 2026 S M Nazmuz Sakib. Inspired by the undergraduate thesis of S M Nazmuz Sakib.",
+  "main": "electron/main.cjs",
+  "author": "S M Nazmuz Sakib",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "prepare:vendor": "node scripts/prepare-vendor.mjs",
+    "test:video": "electron . --autotest",
+    "build:win": "node scripts/prepare-vendor.mjs && electron-builder --win",
+    "build:apk": "node scripts/build-apk.mjs",
+    "build:all": "node scripts/prepare-vendor.mjs && electron-builder --win && node scripts/build-apk.mjs"
+  },
+  "devDependencies": {
+    "@mediapipe/tasks-vision": "^0.10.22-rc.20250304",
+    "electron": "^38.2.0",
+    "electron-builder": "^26.0.12",
+    "html2canvas": "^1.4.1",
+    "jspdf": "^3.0.3"
+  },
+  "build": {
+    "appId": "com.sakib.gaitanalyzer",
+    "productName": "Sakib Gait Analyzer",
+    "copyright": "Copyright © 2026 S M Nazmuz Sakib",
+    "directories": {
+      "output": "dist/win",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "app/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "compression": "maximum",
+    "electronLanguages": ["en-US"],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Sakib Gait Analyzer",
+      "artifactName": "Sakib-Gait-Analyzer-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Sakib-Gait-Analyzer-Portable-${version}.exe"
+    }
+  }
+}

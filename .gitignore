@@ -1,0 +1,16 @@
+# dependencies
+node_modules/
+# Android / Gradle build output
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/www/
+# test output and local test media (large, not part of the source)
+test/out/
+test/*.mp4
+test/*.webm
+# temp / OS files
+*.log
+.DS_Store
+Thumbs.db

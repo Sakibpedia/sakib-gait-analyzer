@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Sakib Gait Analyzer — AI Video Gait Analysis</title>
+  <link rel="icon" href="assets/icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="assets/icon.png">
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/report.css">
+</head>
+<body data-mode="idle">
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-logo" src="assets/logo.png" alt="Sakib Gait Analyzer logo">
+            <div class="brand-text">
+        <div class="brand-name">Sakib Gait Analyzer</div>
+        <div class="brand-sub">AI Video-Based Gait &amp; Movement Analysis</div>
+      </div>
+    </div>
+    <nav class="nav">
+      <button class="nav-btn active" data-view="analyze">Analyze</button>
+      <button class="nav-btn" data-view="report">Sakib Gait Report</button>
+      <button class="nav-btn" data-view="history">History</button>
+      <button class="nav-btn" data-view="guide">Guide</button>
+    </nav>
+    <div class="top-chip"><span class="dot"></span>Offline AI · On-device</div>
+  </header>
+
+  <main>
+    <!-- ============================== ANALYZE ============================== -->
+    <section class="view active" id="view-analyze">
+      <div class="work">
+        <section class="panel stage-panel">
+          <div class="stage-wrap">
+            <div class="stage" id="stage">
+              <video id="video" class="hidden" playsinline muted></video>
+              <canvas id="overlay" class="hidden"></canvas>
+              <div class="placeholder" id="placeholder">
+                <div class="ph-art">
+                  <svg viewBox="0 0 220 120" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                    <defs><linearGradient id="pg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>
+                    <path d="M10 104h200" stroke="#1e3a5f" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 9"/>
+                    <g fill="none" stroke="url(#pg)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="120" cy="22" r="9" fill="url(#pg)" stroke="none"/>
+                      <path d="M116 34l-9 24 14 12-7 28"/><path d="M107 58l-20 10 4 16"/><path d="M116 40l20 10 8 18-6 16"/>
+                    </g>
+                    <g stroke="#2dd4bf" stroke-width="2" opacity=".55"><circle cx="86" cy="86" r="16" fill="none"/><circle cx="162" cy="70" r="16" fill="none"/></g>
+                  </svg>
+                </div>
+                <div class="ph-title">Start the camera or drop a walking video here</div>
+                <div class="ph-sub">Side view · full body in frame · 4 m walkway · camera about 1 m high · 720p or higher</div>
+                <div class="ph-actions"><button class="btn btn-primary btn-sm" id="phCam">Start Live Camera</button><button class="btn btn-outline btn-sm" id="phUpload">Upload Video</button></div>
+              </div>
+              <div class="hud"><span class="hud-chip" id="hudSource">READY</span><span class="hud-chip hud-perf" id="hudPerf" hidden></span><span class="rec-time" id="recTime"></span></div>
+              <div class="livebar" id="liveBar" hidden>
+                <div class="live"><span>Speed</span><b id="liveSpeed">—</b></div>
+                <div class="live"><span>Cadence</span><b id="liveCadence">—</b></div>
+                <div class="live"><span>Stride</span><b id="liveStride">—</b></div>
+                <div class="live"><span>Knee ROM</span><b id="liveRom">—</b></div>
+                <div class="live"><span>Symmetry</span><b id="liveSym">—</b></div>
+                <div class="live"><span>Gait score</span><b id="liveScore">—</b></div>
+              </div>
+              <div class="progress" id="progressBox" hidden>
+                <div class="progress-card">
+                  <div class="progress-head"><span id="progressTitle">Analysing…</span><span id="progressPct">0%</span></div>
+                  <div class="progress-track"><div class="progress-fill" id="progressBar"></div></div>
+                  <div class="progress-detail" id="progressDetail"></div>
+                  <div class="progress-actions"><button class="btn btn-ghost btn-sm" id="btnCancel">Cancel analysis</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="controls">
+            <button class="btn btn-primary" id="btnCamera">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+              Start Live Camera
+            </button>
+            <button class="btn btn-record" id="btnRecord" hidden><span class="rec-dot"></span>Record &amp; Analyze</button>
+            <button class="btn btn-ghost" id="btnStop" hidden>Stop Camera</button>
+            <button class="btn btn-outline" id="btnUpload">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+              Upload Video
+            </button>
+            <input type="file" id="fileInput" accept="video/*,.mp4,.webm,.mov,.m4v,.mkv" hidden>
+          </div>
+          <div class="status-line" id="statusLine">Ready.</div>
+        </section>
+
+        <aside class="side-panel">
+          <div class="card">
+            <div class="card-h"><span class="card-ico">1</span>Subject &amp; Session</div>
+            <div class="form-grid">
+              <label class="field span2"><span>Full name</span><input type="text" id="fName" placeholder="e.g. Participant name" autocomplete="off"></label>
+              <label class="field"><span>Patient ID</span><input type="text" id="fPid" placeholder="optional" autocomplete="off"></label>
+              <label class="field"><span>Age</span><input type="number" id="fAge" min="1" max="120" placeholder="yr"></label>
+              <label class="field"><span>Sex</span><select id="fSex"><option value="">—</option><option>Female</option><option>Male</option><option>Other</option></select></label>
+              <label class="field"><span>Height (cm) <b class="req">*</b></span><input type="number" id="fHeight" min="80" max="230" placeholder="170"></label>
+              <label class="field"><span>Weight (kg)</span><input type="number" id="fWeight" min="10" max="300" placeholder="optional"></label>
+              <label class="field span2"><span>Primary diagnosis / reason</span><input type="text" id="fDiagnosis" placeholder="e.g. post-stroke hemiparesis, knee OA" autocomplete="off"></label>
+              <label class="field"><span>Affected side</span><select id="fAffected"><option value="">—</option><option>Left</option><option>Right</option><option>Bilateral</option><option>None</option></select></label>
+              <label class="field"><span>Assistive device</span><input type="text" id="fDevice" placeholder="none / cane / AFO" autocomplete="off"></label>
+              <label class="field span2"><span>Clinician / assessor</span><input type="text" id="fClinician" placeholder="Name &amp; designation" autocomplete="off"></label>
+              <label class="field span2"><span>Clinical notes</span><textarea id="fNotes" rows="2" placeholder="History, pain, precautions, trial number…"></textarea></label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h"><span class="card-ico">2</span>Recording &amp; Calibration</div>
+            <div class="form-grid">
+              <label class="field span2"><span>Distance calibration mode</span>
+                <select id="sCalMode">
+                  <option value="height">Body height (recommended)</option>
+                  <option value="walkway">Marked walkway (e.g. 4 metres)</option>
+                  <option value="treadmill">Treadmill (set belt speed)</option>
+                </select>
+              </label>
+              <div class="hint span2" id="calHeightHint">Used to convert pixels to metres</div>
+              <div class="span2 cal-row" id="calWalkwayRow" hidden>
+                <label class="field"><span>Walkway length in view (m)</span><input type="number" id="sWalkway" value="4" min="1" max="30" step="0.1"></label>
+                <div class="span-range">
+                  <div class="range-head"><span>Walkway start on screen</span><b id="spanValA">5%</b></div>
+                  <input type="range" id="sSpanA" min="0" max="90" value="5" step="1">
+                  <div class="range-head"><span>Walkway end on screen</span><b id="spanValB">95%</b></div>
+                  <input type="range" id="sSpanB" min="10" max="100" value="95" step="1">
+                </div>
+              </div>
+              <div class="span2 cal-row" id="calTreadmillRow" hidden>
+                <label class="field span2"><span>Treadmill belt speed (km/h)</span><input type="number" id="sTreadmill" value="4" min="0.5" max="15" step="0.1"></label>
+                <div class="hint span2">Walking speed is taken from the belt. Speed and stride length are derived from it.</div>
+              </div>
+              <label class="field span2"><span>Video analysis sampling rate</span>
+                <select id="sFps">
+                  <option value="30" selected>30 frames per second (best precision)</option>
+                  <option value="24">24 frames per second</option>
+                  <option value="15">15 frames per second (faster for long videos)</option>
+                </select>
+              </label>
+              <label class="check span2"><input type="checkbox" id="sOverlay" checked><span>Show skeleton and joint angles on video</span></label>
+              <label class="check span2"><input type="checkbox" id="sAutoSave" checked><span>Save report to History automatically</span></label>
+            </div>
+          </div>
+
+          <div class="card card-tip">
+            <div class="card-h"><span class="card-ico">i</span>Best results checklist</div>
+            <ul class="tips">
+              <li>Side view, camera perpendicular to the walkway, about 1 m high.</li>
+              <li>Whole body visible from head to feet during the whole pass.</li>
+              <li>Walk at a comfortable pace across the full frame (4 m walkway).</li>
+              <li>Even lighting, plain background, camera stable on a tripod.</li>
+              <li>Video file: any length — up to 15 minutes is analysed automatically.</li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============================== REPORT =============================== -->
+    <section class="view" id="view-report">
+      <div class="report-toolbar" id="reportToolbar" hidden>
+        <div class="rt-left">
+          <button class="btn btn-sm btn-ghost" id="btnBackAnalyze">← Analyze</button>
+          <div><div class="rt-title">Sakib Gait Report</div><div class="rt-status" id="reportStatus"></div></div>
+        </div>
+        <div class="rt-actions">
+          <button class="btn btn-sm btn-primary" id="btnPdf">Download PDF</button>
+          <button class="btn btn-sm btn-outline" id="btnPrint">Print</button>
+          <button class="btn btn-sm btn-outline" id="btnJson">Export JSON</button>
+          <button class="btn btn-sm btn-outline" id="btnCsv">Export CSV</button>
+          <button class="btn btn-sm btn-outline" id="btnSaveHist">Save to History</button>
+          <button class="btn btn-sm btn-ghost" id="btnNewAnalysis">+ New Analysis</button>
+        </div>
+      </div>
+      <div class="report-empty" id="reportEmpty">
+        <div class="re-art">📋</div>
+        <div class="re-title">No report generated yet</div>
+        <div class="re-sub">Record a live walk or upload a walking video in the Analyze tab. The full Sakib Gait Report will appear here.</div>
+        <button class="btn btn-primary" onclick="document.querySelector('.nav-btn[data-view=analyze]').click()">Go to Analyze</button>
+      </div>
+      <div class="report-scroll" id="reportScroll"><div id="reportSheet" hidden></div></div>
+    </section>
+
+    <!-- ============================== HISTORY ============================== -->
+    <section class="view" id="view-history">
+      <div class="page-wrap">
+        <div class="page-head">
+          <h2>Report History</h2>
+          <p>Sakib Gait Reports saved on this device. Open a report to view, print or export it again.</p>
+        </div>
+        <div class="history-empty" id="historyEmpty">
+          <div class="re-art">🗂️</div>
+          <div class="re-title">No saved reports yet</div>
+          <div class="re-sub">Completed analyses are saved here automatically. You can turn this off in Recording &amp; Calibration.</div>
+        </div>
+        <div class="history-list" id="historyList"></div>
+      </div>
+    </section>
+
+    <!-- =============================== GUIDE =============================== -->
+    <section class="view" id="view-guide">
+      <div class="page-wrap guide">
+        <div class="page-head">
+          <h2>Guide &amp; About</h2>
+          <p>How Sakib Gait Analyzer works, how to record and how to read the Sakib Gait Report.</p>
+        </div>
+        <div class="guide-grid">
+          <div class="g-card">
+            <h3>How to record a walking trial</h3>
+            <ol>
+              <li>Place the camera perpendicular to a flat walkway (4 metres recommended) at about 1 m height.</li>
+              <li>Ask the participant to walk across the frame at a comfortable, self-selected pace.</li>
+              <li>Keep the whole body — head to feet — visible for the full pass. Record 3 trials if possible.</li>
+              <li>Enter the participant's height in centimetres (used to convert pixels to metres).</li>
+              <li>Press <b>Record &amp; Analyze</b>, or upload a recorded video. Analysis runs fully on this device.</li>
+            </ol>
+          </div>
+          <div class="g-card">
+            <h3>What is measured</h3>
+            <ul>
+              <li><b>Spatiotemporal:</b> gait speed, cadence, stride length (L/R), step length (L→R / R→L), stride and step time, stance and swing phase, double and single support.</li>
+              <li><b>Kinematics (sagittal):</b> hip flexion/extension, knee flexion, ankle dorsiflexion/plantarflexion — minimum, maximum, range of motion and event values at heel strike and toe-off.</li>
+              <li><b>Symmetry:</b> Stride Symmetry Index (SSI), asymmetry of stride, step, stance, swing, knee ROM, ankle ROM and arm swing.</li>
+              <li><b>Stability:</b> stride-time and stride-length variability, vertical pelvis oscillation, trunk lean and shoulder tilt.</li>
+              <li><b>Clinical layer:</b> normative comparisons, severity-graded findings, gait pattern recognition, Gait Health Score, fall risk and recommendations.</li>
+            </ul>
+          </div>
+          <div class="g-card">
+            <h3>Calibration modes</h3>
+            <p><b>Body height</b> (default): the participant's standing height sets the scale. Best for any side-view video where the full body is visible.</p>
+            <p><b>Marked walkway:</b> enter the walkway length in metres and set where the walkway starts and ends on screen. Use when the walkway edges are known.</p>
+            <p><b>Treadmill:</b> enter the belt speed. Speed, stride length and step length are derived from belt speed and stride time.</p>
+          </div>
+          <div class="g-card">
+            <h3>Reading the report</h3>
+            <p>Every report gets a unique <b>Report No.</b> (for example SGR-261216-WH3I) that is printed in the header, the document control box and the footer.</p>
+            <p>The report is classified as <b>Normal gait</b> or <b>Abnormal gait</b> from the Gait Health Score (0–100), which starts at 100 and deducts points for each finding outside its reference range. A score of 85 or above with no moderate or severe finding is classified as normal.</p>
+            <p>Each finding gets a reference (F01, F02 …) with its observed value, reference range, severity, percentage change and timestamp (time, frame, cycle and limb). Annotated images show the tracked skeleton with joint angles, ground line, line of gravity, muscle-group callouts and marked findings.</p>
+            <p>Later sections list potential current conditions, possible underlying causes, future disease risks if the pattern is maintained, possible previous conditions to confirm, biomechanical and kinesiological analysis, orthopaedic considerations and other factors to review. All percentages are evidence-based estimates, not diagnoses.</p>
+          </div>
+          <div class="g-card">
+            <h3>Privacy &amp; technology</h3>
+            <p>All video processing happens on this device. No video, image or report leaves the device; the AI pose model is bundled and runs offline.</p>
+            <p>Pose estimation: MediaPipe Pose Landmarker (Full, float16) — 33 body landmarks per frame. Analysis engine: custom sagittal-plane kinematics, heel-strike event detection, phase segmentation and clinical rule engine. Report: Sakib Gait Report.</p>
+          </div>
+          <div class="g-card g-card-warn">
+            <h3>Clinical disclaimer</h3>
+            <p>Sakib Gait Analyzer is a decision-support tool for physiotherapists and clinicians. It is not a medical diagnosis. Two-dimensional video cannot measure ground reaction forces, joint moments or frontal-plane pelvic drop, and accuracy depends on camera set-up, lighting and calibration. Always interpret the report together with the clinical examination.</p>
+          </div>
+        </div>
+        <div class="about-line">Sakib Gait Analyzer v1.0.0 · © 2026 S M Nazmuz Sakib. All rights reserved.<br>Inspired by the undergraduate thesis of S M Nazmuz Sakib — “Comparing Artificial Intelligence Models for Video-Based Gait and Movement Pattern Analysis” (Department of Physiotherapy, Institute of Medical Technology, Mirpur-12, Dhaka; Faculty of Medicine, University of Dhaka).</div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <footer class="app-foot">
+    <span>Sakib Gait Analyzer · © 2026 S M Nazmuz Sakib. All rights reserved.</span>
+    <span>Inspired by the undergraduate thesis of S M Nazmuz Sakib</span>
+  </footer>
+
+  <script src="vendor/jspdf.umd.min.js"></script>
+  <script src="vendor/html2canvas.min.js"></script>
+  <script src="js/brand.js"></script>
+  <script src="js/gait-core.js"></script>
+  <script src="js/gait-clinical.js"></script>
+  <script src="js/gait-advanced.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/figures.js"></script>
+  <script src="js/report.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
