@@ -4,6 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070d19">
+  <meta name="mobile-web-app-capable" content="yes">
   <title>Sakib Gait Analyzer — AI Video Gait Analysis</title>
   <link rel="icon" href="assets/icon.png" type="image/png">
   <link rel="apple-touch-icon" href="assets/icon.png">
@@ -19,11 +21,23 @@
         <div class="brand-sub">AI Video-Based Gait &amp; Movement Analysis</div>
       </div>
     </div>
-    <nav class="nav">
-      <button class="nav-btn active" data-view="analyze">Analyze</button>
-      <button class="nav-btn" data-view="report">Sakib Gait Report</button>
-      <button class="nav-btn" data-view="history">History</button>
-      <button class="nav-btn" data-view="guide">Guide</button>
+    <nav class="nav" aria-label="Main">
+      <button class="nav-btn active" data-view="analyze">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h4l2.5-8 4 16 2.5-8H22"/></svg>
+        <span class="nav-txt">Analyze</span><span class="nav-short">Analyze</span>
+      </button>
+      <button class="nav-btn" data-view="report">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/></svg>
+        <span class="nav-txt">Sakib Gait Report</span><span class="nav-short">Report</span>
+      </button>
+      <button class="nav-btn" data-view="history">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+        <span class="nav-txt">History</span><span class="nav-short">History</span>
+      </button>
+      <button class="nav-btn" data-view="guide">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4H6.5A2.5 2.5 0 0 0 4 6.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/><path d="M9 8h6"/></svg>
+        <span class="nav-txt">Guide</span><span class="nav-short">Guide</span>
+      </button>
     </nav>
     <div class="top-chip"><span class="dot"></span>Offline AI · On-device</div>
   </header>
@@ -149,7 +163,8 @@
               <li>Side view, camera perpendicular to the walkway, about 1 m high.</li>
               <li>Whole body visible from head to feet during the whole pass.</li>
               <li>Walk at a comfortable pace across the full frame (4 m walkway).</li>
-              <li>Even lighting, plain background, camera stable on a tripod.</li>
+              <li>Even lighting, plain background, contrasting footwear so the feet are clear.</li>
+              <li>Handheld / panning camera or treadmill video is compensated automatically (hip-relative 3D step length).</li>
               <li>Video file: any length — up to 15 minutes is analysed automatically.</li>
             </ul>
           </div>
@@ -220,7 +235,7 @@
             <h3>What is measured</h3>
             <ul>
               <li><b>Spatiotemporal:</b> gait speed, cadence, stride length (L/R), step length (L→R / R→L), stride and step time, stance and swing phase, double and single support.</li>
-              <li><b>Kinematics (sagittal):</b> hip flexion/extension, knee flexion, ankle dorsiflexion/plantarflexion — minimum, maximum, range of motion and event values at heel strike and toe-off.</li>
+              <li><b>Kinematics (3D sagittal):</b> hip flexion/extension, knee flexion, ankle dorsiflexion/plantarflexion from 3D world landmarks — minimum, maximum, range of motion and event values at heel strike and toe-off. Noise is removed with a zero-lag Butterworth filter (6 Hz).</li>
               <li><b>Symmetry:</b> Stride Symmetry Index (SSI), asymmetry of stride, step, stance, swing, knee ROM, ankle ROM and arm swing.</li>
               <li><b>Stability:</b> stride-time and stride-length variability, vertical pelvis oscillation, trunk lean and shoulder tilt.</li>
               <li><b>Clinical layer:</b> normative comparisons, severity-graded findings, gait pattern recognition, Gait Health Score, fall risk and recommendations.</li>
@@ -230,26 +245,28 @@
             <h3>Calibration modes</h3>
             <p><b>Body height</b> (default): the participant's standing height sets the scale. Best for any side-view video where the full body is visible.</p>
             <p><b>Marked walkway:</b> enter the walkway length in metres and set where the walkway starts and ends on screen. Use when the walkway edges are known.</p>
-            <p><b>Treadmill:</b> enter the belt speed. Speed, stride length and step length are derived from belt speed and stride time.</p>
+            <p><b>Treadmill:</b> enter the belt speed. Speed is taken from the belt; step length is still measured between the ankles relative to the hip.</p>
+            <p><b>2.0 recording quality gate:</b> the report shows the camera viewing angle, whether camera panning was detected and how clearly the feet were visible. If the view is oblique (more than 25° from side-on), the camera pans, or the feet are often hidden, the report marks <b>Screening Quality: Suboptimal (Perspective/Motion Detected)</b> and lowers confidence and disease probabilities instead of giving alarming results.</p>
           </div>
           <div class="g-card">
             <h3>Reading the report</h3>
             <p>Every report gets a unique <b>Report No.</b> (for example SGR-261216-WH3I) that is printed in the header, the document control box and the footer.</p>
-            <p>The report is classified as <b>Normal gait</b> or <b>Abnormal gait</b> from the Gait Health Score (0–100), which starts at 100 and deducts points for each finding outside its reference range. A score of 85 or above with no moderate or severe finding is classified as normal.</p>
+            <p>The report is classified as <b>Normal gait</b> or <b>Abnormal gait</b> from the Gait Health Score (0–100). Version 2.0 uses a bounded curve: each finding adds a weight (mild, moderate or severe) and the score falls smoothly, so one noisy parameter cannot crash the score to zero. A score of 85 or above with no moderate or severe finding is classified as normal.</p>
             <p>Each finding gets a reference (F01, F02 …) with its observed value, reference range, severity, percentage change and timestamp (time, frame, cycle and limb). Annotated images show the tracked skeleton with joint angles, ground line, line of gravity, muscle-group callouts and marked findings.</p>
             <p>Later sections list potential current conditions, possible underlying causes, future disease risks if the pattern is maintained, possible previous conditions to confirm, biomechanical and kinesiological analysis, orthopaedic considerations and other factors to review. All percentages are evidence-based estimates, not diagnoses.</p>
+            <p><b>Version 2.0 sections:</b> 8 physiotherapy and rehabilitation plan; 17 neurological; 18 gluteal muscle strength; 19 psychological; 20 specialized clinical; 21 appearance, clothing, footwear, dermatological and anthropological; 22 movement figure atlas with 15 annotated figures and 3D skeletal views, each with analysis and what to change beside the figure. Every section has a suggested-changes box. If several people walk in the video, the main report analyses the person with the most frames and the other walkers get separate reports in History.</p>
           </div>
           <div class="g-card">
             <h3>Privacy &amp; technology</h3>
             <p>All video processing happens on this device. No video, image or report leaves the device; the AI pose model is bundled and runs offline.</p>
-            <p>Pose estimation: MediaPipe Pose Landmarker (Full, float16) — 33 body landmarks per frame. Analysis engine: custom sagittal-plane kinematics, heel-strike event detection, phase segmentation and clinical rule engine. Report: Sakib Gait Report.</p>
+            <p>Pose estimation: MediaPipe Pose Landmarker (Full, float16) — 33 body landmarks per frame in 2D image space and 3D world space (metres, origin at the hip). Analysis engine v2.0: zero-lag Butterworth low-pass filter (6 Hz), foot visibility gate, 3D joint angles, hip-relative step length and speed, dynamic per-frame stature scaling, moving-camera compensation, recording quality gate and bounded clinical scoring. Report: Sakib Gait Report.</p>
           </div>
           <div class="g-card g-card-warn">
             <h3>Clinical disclaimer</h3>
-            <p>Sakib Gait Analyzer is a decision-support tool for physiotherapists and clinicians. It is not a medical diagnosis. Two-dimensional video cannot measure ground reaction forces, joint moments or frontal-plane pelvic drop, and accuracy depends on camera set-up, lighting and calibration. Always interpret the report together with the clinical examination.</p>
+            <p>Sakib Gait Analyzer is a decision-support tool for physiotherapists and clinicians. It is not a medical diagnosis. Single-camera video cannot measure ground reaction forces, joint moments or frontal-plane pelvic drop. Version 2.0 uses 3D world landmarks and checks recording quality, but accuracy still depends on camera set-up, lighting and calibration. Always interpret the report together with the clinical examination.</p>
           </div>
         </div>
-        <div class="about-line">Sakib Gait Analyzer v1.0.0 · © 2026 S M Nazmuz Sakib. All rights reserved.<br>Inspired by the undergraduate thesis of S M Nazmuz Sakib — “Comparing Artificial Intelligence Models for Video-Based Gait and Movement Pattern Analysis” (Department of Physiotherapy, Institute of Medical Technology, Mirpur-12, Dhaka; Faculty of Medicine, University of Dhaka).</div>
+        <div class="about-line">Sakib Gait Analyzer v2.0.0 · © 2026 S M Nazmuz Sakib. All rights reserved.<br>Inspired by the undergraduate thesis of S M Nazmuz Sakib — “Comparing Artificial Intelligence Models for Video-Based Gait and Movement Pattern Analysis” (Department of Physiotherapy, Institute of Medical Technology, Mirpur-12, Dhaka; Faculty of Medicine, University of Dhaka).</div>
       </div>
     </section>
   </main>
@@ -267,6 +284,8 @@
   <script src="js/gait-core.js"></script>
   <script src="js/gait-clinical.js"></script>
   <script src="js/gait-advanced.js"></script>
+  <script src="js/appearance.js"></script>
+  <script src="js/gait-extended.js"></script>
   <script src="js/charts.js"></script>
   <script src="js/figures.js"></script>
   <script src="js/report.js"></script>

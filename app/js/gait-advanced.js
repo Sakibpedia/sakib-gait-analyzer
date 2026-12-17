@@ -270,6 +270,7 @@
     const hipRomM = mean([hL.rom, hR.rom]), hipExtM = mean([hL.min, hR.min]), hipFlexM = mean([hL.max, hR.max]);
     const ankleRomM = mean([aL.rom, aR.rom]), dorsiM = mean([aL.dorsiMax, aR.dorsiMax]), plantarM = mean([aL.plantarMax, aR.plantarMax]);
     const ankleReliable = !(isNum(ankleRomM) && ankleRomM > 55);
+    const qa = a.quality || {};
     const speed = st.speed_mps, cad = st.cadence_spm, strideM = st.strideLength_m.mean, asym = sy.asymmetryPct;
     const armAbsM = mean([tr.armLeft_m, tr.armRight_m]);
     const imps = ((a.clinical && a.clinical.impressions) || []).map(function (p) { return p.id; });
@@ -363,6 +364,11 @@
     if (isNum(asym) && asym > 15) { sc += 1.2; pushEvidence(ev, 'Stride length asymmetry (SSI)'); }
     if (isNum(tr.armAsymPct) && tr.armAsymPct > 30) { sc += 0.8; pushEvidence(ev, 'Arm swing asymmetry'); }
     if (isNum(sy.stanceAsymPct) && sy.stanceAsymPct > 12) { sc += 0.6; pushEvidence(ev, 'Stance time asymmetry'); }
+    /* v2.0 cross-check: do not flag post-stroke hemiparesis when bilateral knee and ankle
+       ROM symmetry are both high (> 90/100) and arm swing is symmetric. */
+    const romSymBilateral = isNum(sy.kneeRomSI) && isNum(sy.ankleRomSI) && sy.kneeRomSI > 90 && sy.ankleRomSI > 90;
+    const armAsymMarked = isNum(tr.armAsymPct) && tr.armAsymPct > 25;
+    if (romSymBilateral && !armAsymMarked) sc *= 0.3;
     rule('current', 'stroke', 'Unilateral neurological deficit / post-stroke hemiparesis (to be confirmed)', sc, ev,
       'Marked side-to-side difference in stride, stance and arm swing suggests reduced motor control on one side. Stroke is the most common cause, but any unilateral brain or spinal lesion can produce this pattern.',
       'Neurological assessment; neuro-rehabilitation review with symmetry-focused gait training.', 'Weakness or numbness on one side, speech difficulty, or previous stroke/TIA?');
@@ -566,9 +572,19 @@
     prior('p-frailty', 'Age-related decline or previous prolonged illness / hospital stay', sc, ev, 'Recent illness, hospital admission, surgery or bed rest?',
       'Deconditioning after illness or surgery reduces speed and stride length.');
 
+    /* v2.0 bounded probability mapping (saturating exponential curve) with a screening-quality
+       dampener: suboptimal perspective/motion pulls every non-history probability toward low confidence. */
+    const suboptimal = /Suboptimal/i.test(qa.screeningQuality || '');
     return rules.map(function (r) {
-      const base = r.group === 'future' ? 22 : 14;
-      const prob = pctInt(base + r.score * 9.5 + (r.group === 'current' && a.clinical.classification.isNormal ? -10 : 0));
+      let prob;
+      if (r.group === 'future') prob = 8 + 72 * (1 - Math.exp(-r.score / 4.5));
+      else if (r.group === 'underlying') prob = 8 + 76 * (1 - Math.exp(-r.score / 4.5));
+      else if (r.group === 'prior') prob = 10 + 72 * (1 - Math.exp(-r.score / 4.5));
+      else prob = 10 + 78 * (1 - Math.exp(-r.score / 4.8));
+      if (r.group === 'current' && a.clinical && a.clinical.classification && a.clinical.classification.isNormal) prob -= 8;
+      if (suboptimal && r.group !== 'prior') prob = 15 + Math.max(0, prob - 15) * 0.65;
+      const cap = r.group === 'future' ? 80 : 88;
+      prob = pctInt(clamp(prob, 0, cap));
       return {
         group: r.group, id: r.id, condition: r.condition, probability: prob, score: Math.round(r.score * 10) / 10,
         evidence: r.evidence, reason: r.reason, action: r.action, timeframe: r.timeframe || '', question: r.question || ''
@@ -713,7 +729,7 @@
     row('Medication', 'Sedatives, blood-pressure drugs and antiparkinsonian drugs affect gait, balance and speed.', 'Any current medicines (especially sedatives or Parkinson medicines) and timing of the last dose?');
     row('Mood and cognition', 'Fear of falling, anxiety, depression and cognitive impairment slow walking and shorten steps.', 'Fear of falling, low mood, memory problems or confusion?');
     row('Environment', 'Floor surface, obstacles, lighting and space affect walking pattern.', 'Recording surface and room: floor type, obstacles, space available?');
-    row('Recording quality', (q.confidence ? 'Analysis confidence: ' + q.confidence + '. ' : '') + (it.width ? 'Video ' + it.width + '×' + it.height + ' at ' + fmt(it.fps, 0) + ' fps. ' : '') + 'Camera angle, distance, frame rate and scale calibration (' + (cal.method || 'height') + ') affect the accuracy of angles and lengths.', 'Was the camera perpendicular to the walkway, side-on, about 1 m high, with the whole body and both feet in view?');
+    row('Recording quality', (q.confidence ? 'Analysis confidence: ' + q.confidence + '. ' : '') + (q.screeningQuality ? 'Screening quality: ' + q.screeningQuality + '. ' : '') + (isNum(q.cameraObliquityDeg) ? 'Camera viewing angle: ' + fmt(q.cameraObliquityDeg, 0) + '° from side-on. ' : '') + (q.panningDetected ? 'Moving/panning camera detected (compensated by hip-relative 3D step length). ' : '') + (isNum(q.footVisibilityPct) ? 'Foot landmark confidence: ' + fmt(q.footVisibilityPct, 0) + '%. ' : '') + (it.width ? 'Video ' + it.width + '×' + it.height + ' at ' + fmt(it.fps, 0) + ' fps. ' : '') + 'Camera angle, distance, frame rate and scale calibration (' + (cal.scaleMode || cal.method || 'height') + ') affect the accuracy of angles and lengths.', 'Was the camera perpendicular to the walkway, side-on, about 1 m high, with the whole body and both feet in view?');
     row('Gait aids', 'A cane, walker, brace or AFO changes asymmetry, speed and stance time.', 'Was a walking aid, brace or orthosis used during this trial?');
     return rows;
   }

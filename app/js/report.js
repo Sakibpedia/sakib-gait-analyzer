@@ -81,6 +81,9 @@
     const logoImg = '<img class="rpt-logo-img" alt="Sakib Gait Analyzer logo" src="' + (B.logo || 'assets/logo.png') + '">';
     const sevOrder = { severe: 0, moderate: 1, mild: 2, info: 3 };
     const sortedFlags = cl.flags.slice().sort(function (x, y) { return sevOrder[x.severity] - sevOrder[y.severity]; });
+    const ext = (global.GaitExtended && typeof global.GaitExtended.evaluate === 'function') ? global.GaitExtended.evaluate(a) : null;
+    const sugg = function (key) { return ext && ext.html.suggestions && ext.html.suggestions[key] ? ext.html.suggestions[key] : ''; };
+    const mp = a.multiPerson || null;
 
     let h = '';
     h += '<div class="rpt" id="sakibReport">';
@@ -106,10 +109,13 @@
     h += infoItem('Pose engine', esc(a.engine));
     h += '</div>';
     if (patient.notes) h += '<div class="note-box"><b>Clinical notes:</b> ' + esc(patient.notes) + '</div>';
+    if (mp && mp.count > 1) {
+      h += '<div class="note-box"><b>Multiple people detected (' + mp.count + '):</b> the main report analyses the person with the most clearly tracked frames (' + esc(mp.mainFrames) + ' frames). ' + (mp.others && mp.others.length ? mp.others.length + ' other walking person(s) were analysed separately and saved to History: ' + mp.others.map(function (o) { return esc(o.label || 'Person') + ' (' + esc(o.reportId || '') + ', ' + esc(o.frames) + ' frames, speed ' + f(o.speed, 2) + ' m/s, score ' + esc(o.score) + '/100)'; }).join('; ') + '.' : 'Other people in the video had too few walking frames for separate analysis.') + '</div>';
+    }
     /* document control */
     h += '<div class="doc-ctrl"><div class="dc-t">Document control</div><div class="dc-grid">';
     h += '<div><span>Report No.</span><b>' + esc(reportId) + '</b></div>';
-    h += '<div><span>Report</span><b>' + esc(B.reportName || 'Sakib Gait Report') + ' v' + esc(options.appVersion || (a.meta && a.meta.version) || '1.0.0') + '</b></div>';
+    h += '<div><span>Report</span><b>' + esc(B.reportName || 'Sakib Gait Report') + ' v' + esc(options.appVersion || (a.meta && a.meta.version) || '2.0.0') + '</b></div>';
     h += '<div><span>Issued</span><b>' + esc(fmtDate(generated)) + '</b></div>';
     h += '<div><span>Findings / Figures</span><b>' + sortedFlags.length + ' findings · ' + figs.length + ' annotated images</b></div>';
     h += '<div><span>Analysed by</span><b>' + esc(B.appName || 'Sakib Gait Analyzer') + ' (on-device)</b></div>';
@@ -120,7 +126,10 @@
     /* ========================= 2. executive summary ======================== */
     h += '<section class="sec"><h2><span class="sec-no">2</span>Executive Summary</h2>';
     h += '<div class="exec"><div class="exec-left">';
-    h += '<div class="banner ' + (cls.isNormal ? 'banner-good' : 'banner-bad') + '"><div class="banner-ico">' + (cls.isNormal ? '✓' : '!') + '</div><div><div class="banner-title">' + esc(cls.label) + '</div><div class="banner-sub">Probability of abnormal gait: <b>' + cls.abnormalProbability + '%</b> &nbsp;·&nbsp; Analysis confidence: <b>' + esc(q.confidence) + '</b></div></div></div>';
+    h += '<div class="banner ' + (cls.isNormal ? 'banner-good' : 'banner-bad') + '"><div class="banner-ico">' + (cls.isNormal ? '✓' : '!') + '</div><div><div class="banner-title">' + esc(cls.label) + '</div><div class="banner-sub">Probability of abnormal gait: <b>' + cls.abnormalProbability + '%</b> &nbsp;·&nbsp; Analysis confidence: <b>' + esc(q.confidence) + '</b> &nbsp;·&nbsp; Screening quality: <b>' + esc(q.screeningQuality || 'Good') + '</b></div></div></div>';
+    if (q.screeningIssues && q.screeningIssues.length) {
+      h += '<div class="callout callout-warn"><b>Screening quality note:</b> ' + q.screeningIssues.map(function (s) { return esc(s); }).join(' ') + '</div>';
+    }
     h += '<div class="exec-badges">' +
       '<div class="eb"><span>Fall risk</span><b class="' + (cls.fallRisk === 'Low' ? 't-good' : cls.fallRisk === 'Moderate' ? 't-warn' : 't-bad') + '">' + esc(cls.fallRisk) + '</b></div>' +
       '<div class="eb"><span>Leading impression</span><b>' + esc(cls.impressionTop) + '</b></div>' +
@@ -152,7 +161,7 @@
 
     /* ========================== 3. spatiotemporal ========================== */
     h += '<section class="sec"><h2><span class="sec-no">3</span>Spatiotemporal Analysis</h2>';
-    h += '<div class="chart-box"><div class="chart-t">Walking speed over time (pelvis velocity, smoothed)</div><canvas id="chartSpeed"></canvas></div>';
+    h += '<div class="chart-box"><div class="chart-t">Walking speed over time (hip-relative 3D, smoothed)</div><canvas id="chartSpeed"></canvas></div>';
     h += '<div class="chart-box"><div class="chart-t">Patient values against adult reference ranges</div><canvas id="chartNorm"></canvas></div>';
     h += '<table class="data-table"><thead><tr><th>Parameter</th><th>Left</th><th>Right</th><th>Mean / Overall</th><th>Reference</th></tr></thead><tbody>';
     h += '<tr><td>Stride length (m)</td><td>' + f(st.strideLength_m.left, 2) + '</td><td>' + f(st.strideLength_m.right, 2) + '</td><td><b>' + f(st.strideLength_m.mean, 2) + '</b></td><td>' + f(0.74 * H, 2) + '–' + f(0.92 * H, 2) + '</td></tr>';
@@ -162,7 +171,8 @@
     h += '<tr><td>Gait speed (m/s)</td><td colspan="2" class="td-c">' + f(st.distance_m, 2) + ' m covered in ' + f(st.walkDuration_s, 1) + ' s</td><td><b>' + f(st.speed_mps, 2) + '</b> (' + f(st.speed_kmh, 1) + ' km/h)</td><td>1.00–1.60</td></tr>';
     h += '<tr><td>Cadence (steps/min)</td><td colspan="2" class="td-c">' + st.steps + ' steps observed</td><td><b>' + f(st.cadence_spm, 1) + '</b></td><td>90–125</td></tr>';
     h += '</tbody></table>';
-    h += '<p class="tbl-note">Stride length is the distance between two consecutive heel strikes of the same foot; step length is the distance between consecutive opposite heel strikes. Reference values apply to comfortable adult walking.</p>';
+    h += '<p class="tbl-note">Step length is the 3D distance between the two ankles at heel strike, measured relative to the hip (so it is not affected by camera panning or a moving camera); stride length is the sum of the two steps in a gait cycle; walking speed = step length × cadence ÷ 60. Reference values apply to comfortable adult walking.</p>';
+    h += sugg('spatiotemporal');
     h += '</section>';
 
     /* ============================ 4. phases =============================== */
@@ -176,7 +186,9 @@
     h += '<tr><td>Single support (% of cycle)</td><td>' + f(st.singleSupportPct.left, 1) + '</td><td>' + f(st.singleSupportPct.right, 1) + '</td><td>' + f(isNum(st.singleSupportPct.left) && isNum(st.singleSupportPct.right) ? (st.singleSupportPct.left + st.singleSupportPct.right) / 2 : NaN, 1) + '</td><td>≈ 38–42</td></tr>';
     h += '<tr><td>Double support (% of cycle)</td><td colspan="2" class="td-c">both feet on ground</td><td><b>' + f(st.doubleSupportPct, 1) + '</b></td><td>18–26</td></tr>';
     h += '<tr><td>Complete gait cycles</td><td>' + q.cyclesLeft + '</td><td>' + q.cyclesRight + '</td><td><b>' + q.cyclesTotal + '</b></td><td>≥ 3 recommended</td></tr>';
-    h += '</tbody></table></section>';
+    h += '</tbody></table>';
+    h += sugg('cycle');
+    h += '</section>';
 
     /* ========================== 5. kinematics ============================== */
     h += '<section class="sec"><h2><span class="sec-no">5</span>Kinematic Analysis <span class="h2-sub">sagittal plane joint angles across the gait cycle</span></h2>';
@@ -205,7 +217,7 @@
     h += jrow('Minimum angle in swing', aL.swingMin, aR.swingMin, '≥ 0° (no foot drop)');
     h += jrow('Total range of motion (ROM)', aL.rom, aR.rom, '20–38°');
     h += '</tbody></table>';
-    h += '<p class="tbl-note">Definitions: hip flexion = angle between trunk and thigh (0° = upright standing); knee flexion = 180° minus the thigh–shank angle (0° = straight); ankle = deviation from the 90° shank–foot angle (positive = dorsiflexion, negative = plantarflexion). Values are derived from 2D sagittal landmark tracking and are averaged over complete gait cycles.</p>';
+    h += '<p class="tbl-note">Definitions: hip flexion = angle between trunk and thigh (0° = upright standing); knee flexion = 180° minus the thigh–shank angle (0° = straight); ankle = deviation from the 90° shank–foot angle (positive = dorsiflexion, negative = plantarflexion). Values are derived from 3D world landmarks (metres, origin at the hip) projected onto the walking sagittal plane, filtered with a zero-lag 4th-order Butterworth low-pass filter (6 Hz cutoff at normal frame rates) and averaged over complete gait cycles.</p>';
     h += '<table class="data-table"><thead><tr><th>Posture, trunk &amp; arm swing</th><th>Value</th><th>Reference</th><th>Interpretation</th></tr></thead><tbody>';
     const tr = K.trunk;
     function prow(name, v, ref, ok) { return '<tr><td>' + name + '</td><td><b>' + v + '</b></td><td>' + ref + '</td><td>' + (ok === null ? '—' : ok ? '<span class="t-good">Within range</span>' : '<span class="t-warn">Outside range</span>') + '</td></tr>'; }
@@ -214,7 +226,9 @@
     h += prow('Vertical pelvis oscillation', isNum(tr.oscillation_m) ? f(tr.oscillation_m * 100, 1) + ' cm' : '—', '2–6 cm', isNum(tr.oscillation_m) ? (tr.oscillation_m >= 0.02 && tr.oscillation_m <= 0.06) : null);
     h += prow('Arm swing amplitude (L / R)', f(tr.armLeft_m * 100, 1) + ' / ' + f(tr.armRight_m * 100, 1) + ' cm', '15–40 cm', isNum(tr.armLeft_m) ? (tr.armLeft_m >= 0.15 || tr.armRight_m >= 0.15) : null);
     h += prow('Arm swing asymmetry', pct(tr.armAsymPct), '< 25 %', isNum(tr.armAsymPct) ? tr.armAsymPct <= 25 : null);
-    h += '</tbody></table></section>';
+    h += '</tbody></table>';
+    h += sugg('kinematics');
+    h += '</section>';
 
     /* ==================== 6. symmetry, variability, profile =============== */
     h += '<section class="sec"><h2><span class="sec-no">6</span>Symmetry, Variability &amp; Gait Profile</h2>';
@@ -233,6 +247,7 @@
     h += srow('Stride length variability (CV)', pct(va.strideLengthCV), isNum(va.strideLengthCV) ? (va.strideLengthCV <= 4.5 ? 'Within range (< 4.5 %)' : 'Increased variability') : '—', isNum(va.strideLengthCV) ? (va.strideLengthCV <= 4.5 ? 't-good' : 't-warn') : '');
     h += srow('Step time variability (CV)', pct(va.stepTimeCV), isNum(va.stepTimeCV) ? (va.stepTimeCV <= 4.5 ? 'Within range' : 'Increased variability') : '—', isNum(va.stepTimeCV) ? (va.stepTimeCV <= 4.5 ? 't-good' : 't-warn') : '');
     h += '</tbody></table></div><div class="col-side"><div class="chart-box chart-box-side"><div class="chart-t">Gait profile (0–100)</div><canvas id="chartRadar"></canvas></div></div></div>';
+    h += sugg('symmetry');
     h += '</section>';
 
     /* ========================= 7. clinical findings ======================== */
@@ -258,28 +273,11 @@
     } else {
       h += '<div class="callout"><b>No specific pathological pattern recognized.</b> The measured parameters do not match a recognized gait pattern above the detection threshold.</div>';
     }
+    h += sugg('findings');
     h += '</section>';
 
-    /* ===================== 8. annotated analysis images =================== */
-    h += '<section class="sec"><h2><span class="sec-no">8</span>Annotated Analysis Images <span class="h2-sub">biomechanical · kinesiological · clinical marking</span></h2>';
-    h += '<p class="sec-lead">Each image is captured from the analysed recording at the stamped time and cycle. Joint-angle arcs, the ground line, the line of gravity, muscle-group callouts and flagged-finding markers are drawn over the tracked skeleton. Finding references (F01, F02 …) match the table in section 7 and section 9.</p>';
-    if (figs.length) {
-      h += '<div class="fig-grid">';
-      figs.forEach(function (fg) {
-        h += '<figure class="fig-card"><img src="' + fg.image + '" alt="Figure ' + fg.no + ': ' + esc(fg.title) + '"><figcaption><div class="fig-head"><span class="fig-no">Fig. ' + fg.no + '</span><span class="fig-kind">' + esc(fg.kind) + '</span><span class="fig-time">t = ' + ts(fg.t) + ' · cycle ' + (fg.cycle || '—') + '</span></div><div class="fig-title">' + esc(fg.title) + '</div><div class="fig-cap">' + esc(fg.caption) + '</div></figcaption></figure>';
-      });
-      h += '</div>';
-      /* marking table */
-      h += '<table class="data-table fig-index"><thead><tr><th>Figure</th><th>Marking type</th><th>What is marked</th><th>Time</th><th>Cycle / limb</th></tr></thead><tbody>';
-      figs.forEach(function (fg) {
-        h += '<tr><td><b>Fig. ' + fg.no + '</b></td><td>' + esc(fg.kind) + '</td><td>' + esc(fg.title) + ' — ' + esc(fg.phase) + '</td><td>' + ts(fg.t) + '</td><td>' + (fg.cycle ? 'Cycle ' + fg.cycle : '—') + ' · ' + esc(fg.side || '—') + '</td></tr>';
-      });
-      h += '</tbody></table>';
-    } else {
-      if (options.snapshot) h += '<div class="fig-single"><img src="' + options.snapshot + '" alt="Annotated pose capture"><div class="fig-cap">Tracked pose capture from the analysed recording. Frame-by-frame marked figures were not generated for this recording.</div></div>';
-      else h += '<div class="callout">No annotated images were available for this recording.</div>';
-    }
-    h += '</section>';
+    /* =============== 8. physiotherapy, rehabilitation & action plan ========= */
+    if (ext) h += ext.html.physiotherapy;
 
     /* ============ 9. percentage changes & potential conditions ============ */
     h += '<section class="sec"><h2><span class="sec-no">9</span>Percentage Changes &amp; Potential Disease Conditions</h2>';
@@ -306,6 +304,8 @@
     h += condGroup('9.2 Potential current disease conditions <span class="h2-sub">probability = strength of measured evidence; confirm clinically</span>', adv.conditions.current, { actionLabel: 'Suggested action' });
     h += condGroup('9.3 Possible underlying causes', adv.conditions.underlying, { actionLabel: 'Suggested action' });
     h += '<p class="tbl-note">Probability values are rule-based estimates from the measured gait evidence (0–100 %). They rank possibilities for clinical review; they are not diagnostic probabilities and do not replace examination, history or imaging.</p>';
+    if (ext) h += ext.html.clinicalGeneral;
+    h += sugg('deviations');
     h += '</section>';
 
     /* =================== 10. biomechanics & kinesiology =================== */
@@ -323,7 +323,8 @@
       h += '<tr><td><b>' + esc(r.phase) + '</b></td><td>' + esc(r.muscles) + '</td><td>' + esc(r.expected) + '</td><td>' + esc(r.observed) + '</td><td>' + chip + '<div class="td-sub">' + esc(r.note) + '</div></td></tr>';
     });
     h += '</tbody></table>';
-    h += '<p class="tbl-note">Kinesiological interpretation is inferred from the measured joint angles and phases; no electromyography was recorded. Marked muscle groups are illustrated in the annotated images (section 8).</p>';
+    h += '<p class="tbl-note">Kinesiological interpretation is inferred from the measured joint angles and phases; no electromyography was recorded. Marked muscle groups are illustrated in the movement figure atlas (section 22).</p>';
+    if (ext) { h += ext.html.kinesiology; h += ext.html.biomechanics; }
     h += '</section>';
 
     /* ===================== 11. orthopaedic considerations ================== */
@@ -332,7 +333,9 @@
     (adv.orthopaedics || []).forEach(function (r) {
       h += '<tr><td><b>' + esc(r.region) + '</b></td><td>' + esc(r.finding) + '</td><td>' + esc(r.concern) + '</td><td>' + esc(r.action) + '</td></tr>';
     });
-    h += '</tbody></table></section>';
+    h += '</tbody></table>';
+    if (ext) h += ext.html.hip;
+    h += '</section>';
 
     /* ======================= 12. future disease risk ======================= */
     h += '<section class="sec"><h2><span class="sec-no">12</span>Future Disease Risk if This Gait Pattern Is Maintained</h2>';
@@ -341,6 +344,7 @@
     } else {
       h += '<div class="callout callout-good">No elevated future risk was identified from the measured parameters. Continue regular physical activity and repeat the assessment if symptoms change.</div>';
     }
+    h += sugg('future');
     h += '</section>';
 
     /* ================= 13. possible previous conditions =================== */
@@ -355,6 +359,7 @@
     } else {
       h += '<div class="callout">No previous condition reached the reporting threshold from the measured pattern.</div>';
     }
+    h += sugg('prior');
     h += '</section>';
 
     /* ======================= 14. other factors ============================= */
@@ -363,7 +368,9 @@
     (adv.otherFactors || []).forEach(function (r) {
       h += '<tr><td><b>' + esc(r.factor) + '</b></td><td>' + esc(r.relevance) + '</td><td>' + esc(r.question) + '</td></tr>';
     });
-    h += '</tbody></table></section>';
+    h += '</tbody></table>';
+    h += sugg('other');
+    h += '</section>';
 
     /* =============== 15. interpretation & recommendations ================= */
     h += '<section class="sec"><h2><span class="sec-no">15</span>Clinical Interpretation &amp; Recommendations</h2>';
@@ -375,23 +382,31 @@
     cl.recommendations.forEach(function (r) {
       h += '<div class="rec' + (r.priority === 'priority' ? ' rec-priority' : '') + '"><div class="rec-head">' + esc(r.title) + (r.priority === 'priority' ? '<span class="chip chip-priority">Priority</span>' : '') + '</div><div class="rec-text">' + esc(r.text) + '</div></div>';
     });
-    h += '</div></section>';
+    h += '</div>';
+    h += sugg('recommendations');
+    h += '</section>';
 
     /* ================= 16. quality, document control, legal =============== */
     h += '<section class="sec"><h2><span class="sec-no">16</span>Technical Quality, Assumptions &amp; Limitations</h2>';
     h += '<div class="qual-grid">';
     h += '<div class="qual"><span>Analysis confidence</span><b>' + esc(q.confidence) + ' (' + q.confidenceScore + '/100)</b></div>';
+    h += '<div class="qual"><span>Screening quality</span><b>' + esc(q.screeningQuality || 'Good') + '</b></div>';
+    h += '<div class="qual"><span>Camera viewing angle</span><b>' + esc(q.cameraViewAngleText || 'Not available') + '</b></div>';
+    h += '<div class="qual"><span>Camera panning / moving camera</span><b>' + (q.panningDetected ? 'Detected — compensated (hip-relative 3D)' : 'Not detected') + '</b></div>';
+    h += '<div class="qual"><span>Foot landmark confidence</span><b>' + (isNum(q.footVisibilityPct) ? f(q.footVisibilityPct, 0) + ' % of frames' : 'Not available') + '</b></div>';
+    h += '<div class="qual"><span>Signal filter</span><b>' + (q.filterCutoffHz ? 'Zero-lag Butterworth ' + f(q.filterCutoffHz, 1) + ' Hz' : 'Not applied (2D fallback)') + '</b></div>';
     h += '<div class="qual"><span>Frames with valid pose</span><b>' + f(q.validPct, 1) + ' % (' + q.validFrames + ' / ' + q.frames + ')</b></div>';
     h += '<div class="qual"><span>Mean landmark visibility</span><b>' + f(q.meanVisibility, 2) + '</b></div>';
     h += '<div class="qual"><span>Complete gait cycles analysed</span><b>' + q.cyclesTotal + '</b></div>';
     h += '<div class="qual"><span>Walking distance analysed</span><b>' + f(cal.distanceCoveredM, 2) + ' m over ' + f(cal.walkDuration_s, 2) + ' s</b></div>';
-    h += '<div class="qual"><span>Scale calibration</span><b>' + esc(cal.method) + '</b></div>';
+    h += '<div class="qual"><span>Kinematic space</span><b>' + esc(cal.kinematicsSpace || '2D image landmarks') + '</b></div>';
+    h += '<div class="qual"><span>Scale / step-length method</span><b>' + esc(cal.scaleMode || cal.method) + '</b></div>';
     h += '</div>';
     if (q.warnings && q.warnings.length) {
       h += '<div class="callout callout-warn"><b>Quality notes</b><ul>' + q.warnings.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul></div>';
     }
     h += '<p class="lim">' + esc(cl.narrative.limitations) + '</p>';
-    h += '<div class="disclaimer"><b>Clinical disclaimer:</b> This report is produced by an automated computer-vision system (Sakib Gait Analyzer) to support clinical decision-making. It is not a diagnosis. Disease probabilities, future risks, previous-condition possibilities and biomechanical or kinesiological marks are rule-based estimates derived from 2D video landmarks. Findings must be interpreted by a qualified physiotherapist or physician in the context of history, physical examination and other investigations.</div>';
+    h += '<div class="disclaimer"><b>Clinical disclaimer:</b> This report is produced by an automated computer-vision system (Sakib Gait Analyzer) to support clinical decision-making. It is not a diagnosis. Disease probabilities, future risks, previous-condition possibilities, physiotherapy targets, neurological/psychological/gluteal/orthopaedic screens, hip-shape estimates and appearances notes are rule-based estimates derived from video landmarks and a single video frame. They must be interpreted by a qualified physiotherapist or physician in the context of history, physical examination and other investigations.</div>';
     h += '<div class="doc-ctrl doc-ctrl-end"><div class="dc-t">Document identification</div><div class="dc-grid">';
     h += '<div><span>Report No.</span><b>' + esc(reportId) + '</b></div>';
     h += '<div><span>Report title</span><b>' + esc(B.reportName || 'Sakib Gait Report') + '</b></div>';
@@ -402,6 +417,43 @@
     h += '</div><div class="dc-inspire">' + esc(B.inspired || '') + '</div></div>';
     h += '<div class="sig-grid"><div class="sig"><div class="sig-line"></div><div class="sig-l">Assessing clinician: ' + esc(patient.clinician || '________________________') + '</div></div><div class="sig"><div class="sig-line"></div><div class="sig-l">Signature &amp; date</div></div><div class="sig"><div class="sig-line"></div><div class="sig-l">Review date / follow-up</div></div></div>';
     h += '</section>';
+
+    /* ===================== 17–21. extended analysis sections =============== */
+    if (ext) {
+      h += ext.html.neurological;
+      h += ext.html.glute;
+      h += ext.html.psychological;
+      h += ext.html.specialized;
+      h += ext.html.appearance;
+    }
+
+    /* ============ 22. appendix — annotated movement figure atlas =========== */
+    h += '<section class="sec"><h2><span class="sec-no">22</span>Appendix — Movement Figure Atlas <span class="h2-sub">' + figs.length + ' annotated figures · analysis beside each figure</span></h2>';
+    h += '<p class="sec-lead">Every figure is captured from the analysed recording (or reconstructed in 3D) at the stamped time and cycle. Joint-angle arcs, ground line, line of gravity, muscle-group callouts and flagged-finding markers are drawn over the tracked skeleton. Finding references (F01, F02 …) match the tables in section 7 and section 9. The analysis beside each figure states what is visible, the measured values against their reference ranges, and what to change.</p>';
+    if (figs.length) {
+      h += '<div class="fig-atlas">';
+      figs.forEach(function (fg) {
+        h += '<div class="fig-row"><div class="fig-row-img"><img src="' + fg.image + '" alt="Figure ' + fg.no + ': ' + esc(fg.title) + '"></div>';
+        h += '<div class="fig-row-txt"><div class="fig-head"><span class="fig-no">Fig. ' + fg.no + '</span><span class="fig-kind">' + esc(fg.kind) + '</span><span class="fig-time">t = ' + ts(fg.t) + ' · cycle ' + (fg.cycle || '—') + '</span></div>';
+        h += '<div class="fig-title">' + esc(fg.title) + '</div><div class="fig-meta">' + esc(fg.phase || '') + ' · ' + esc(fg.side || '—') + ' limb</div>';
+        h += '<div class="fig-cap">' + esc(fg.caption || '') + '</div>';
+        if (fg.analysis) h += '<div class="fig-analysis"><b>Analysis and what to change:</b> ' + esc(fg.analysis) + '</div>';
+        h += '</div></div>';
+      });
+      h += '</div>';
+      h += '<table class="data-table fig-index"><thead><tr><th>Figure</th><th>Marking type</th><th>What is marked</th><th>Time</th><th>Cycle / limb</th></tr></thead><tbody>';
+      figs.forEach(function (fg) {
+        h += '<tr><td><b>Fig. ' + fg.no + '</b></td><td>' + esc(fg.kind) + '</td><td>' + esc(fg.title) + ' — ' + esc(fg.phase) + '</td><td>' + ts(fg.t) + '</td><td>' + (fg.cycle ? 'Cycle ' + fg.cycle : '—') + ' · ' + esc(fg.side || '—') + '</td></tr>';
+      });
+      h += '</tbody></table>';
+    } else {
+      if (options.snapshot) h += '<div class="fig-single"><img src="' + options.snapshot + '" alt="Annotated pose capture"><div class="fig-cap">Tracked pose capture from the analysed recording. Frame-by-frame marked figures were not generated for this recording.</div></div>';
+      else h += '<div class="callout">No annotated images were available for this recording.</div>';
+    }
+    h += '</section>';
+
+    /* ========================= end credits ================================ */
+    h += '<div class="credits-end"><div class="credits-logo">' + logoImg + '</div><div class="credits-txt"><div class="credits-app">' + esc(B.appName || 'Sakib Gait Analyzer') + '</div><div class="credits-line">Software Build by S M Nazmuz Sakib.</div><div class="credits-line">Report by Sakib Gait Analyzer, by S M Nazmuz Sakib</div><div class="credits-sub">' + esc(B.copyright || '© 2026 S M Nazmuz Sakib. All rights reserved.') + ' · Report No. ' + esc(reportId) + '</div></div></div>';
 
     h += '<div class="rpt-foot"><span>Sakib Gait Report · Report No. ' + esc(reportId) + '</span><span>© 2026 S M Nazmuz Sakib · Inspired by the undergraduate thesis of S M Nazmuz Sakib</span><span>' + esc(B.appName || 'Sakib Gait Analyzer') + (options.appVersion ? ' v' + esc(options.appVersion) : '') + ' · ' + esc(fmtDate(generated)) + '</span></div>';
     h += '</div>';

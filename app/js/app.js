@@ -5,7 +5,7 @@
  * ========================================================================== */
 import * as SakibPose from './pose.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '2.0.0';
 const LS_PATIENT = 'sga_patient_v1';
 const LS_SETTINGS = 'sga_settings_v1';
 const LS_HISTORY = 'sga_history_v1';
@@ -30,6 +30,8 @@ const state = {
   previewResult: null,
   cancelAnalysis: false,
   snapshot: null,
+  snapshotRaw: null,
+  snapRawT: 0,
   snapScore: 0,
   snapTime: 0,
   current: null,           // { analysis, patient, snapshot, saved }
@@ -318,8 +320,8 @@ function liveLoop() {
   const ov = els.overlay;
   if (ov.width !== AW || ov.height !== AH) { ov.width = AW; ov.height = AH; }
   const ctx = ov.getContext('2d');
-  let pts = null;
-  try { pts = SakibPose.detect(v, now); } catch (e) { /* tracking hiccup */ }
+  let pts = null, world = null;
+  try { const det = SakibPose.detectFull(v, now); pts = det ? det.landmarks : null; world = det ? det.world : null; } catch (e) { /* tracking hiccup */ }
   drawSkeleton(ctx, AW, AH, pts, { angles: els.sOverlay.checked });
   state.fpsWin.push(now);
   while (state.fpsWin.length && now - state.fpsWin[0] > 1000) state.fpsWin.shift();
@@ -328,13 +330,13 @@ function liveLoop() {
   if (pts) {
     if (state.mode === 'recording') {
       const t = (now - state.recT0) / 1000;
-      state.frames.push({ t: t, p: pts });
+      state.frames.push({ t: t, p: pts, w: world });
       maybeSnapshotLive(pts, now);
       els.recTime.textContent = t.toFixed(1) + ' s · ' + state.frames.length + ' frames';
       if (t > 100) { toast('100 s recording limit reached — analysing now.', 'info'); stopRecording(); return; }
     } else {
       const t = (now - state.previewT0) / 1000;
-      state.previewBuffer.push({ t: t, p: pts });
+      state.previewBuffer.push({ t: t, p: pts, w: world });
       /* keep a rolling ~14 s window */
       while (state.previewBuffer.length && t - state.previewBuffer[0].t > 14) state.previewBuffer.shift();
     }
@@ -434,6 +436,7 @@ function maybeSnapshotLive(pts, now) {
       const c = document.createElement('canvas'); c.width = W; c.height = H;
       const cx = c.getContext('2d');
       cx.drawImage(v, 0, 0, W, H);
+      state.snapshotRaw = c.toDataURL('image/jpeg', 0.80);
       const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H;
       drawSkeleton(tmp.getContext('2d'), W, H, pts, { angles: false });
       cx.drawImage(tmp, 0, 0);
@@ -441,17 +444,18 @@ function maybeSnapshotLive(pts, now) {
     } catch (e) { /* ignore */ }
   }
 }
-function maybeSnapshotCanvas(srcCanvas, pts) {
+function maybeSnapshotCanvas(srcCanvas, pts, t) {
   let s = 0;
   [11, 12, 23, 24, 25, 26, 27, 28].forEach(k => { s += pts[k][2]; });
   s /= 8;
   if (s > 0.75 && s > state.snapScore + 0.02) {
-    state.snapScore = s;
+    state.snapScore = s; state.snapRawT = t || 0;
     try {
       const W = 640, H = Math.round(W * srcCanvas.height / srcCanvas.width);
       const c = document.createElement('canvas'); c.width = W; c.height = H;
       const cx = c.getContext('2d');
       cx.drawImage(srcCanvas, 0, 0, W, H);
+      state.snapshotRaw = c.toDataURL('image/jpeg', 0.80);
       const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H;
       drawSkeleton(tmp.getContext('2d'), W, H, pts, { angles: false });
       cx.drawImage(tmp, 0, 0);
@@ -475,6 +479,114 @@ function seekVideo(video, t) {
     video.addEventListener('error', onErr);
     try { video.currentTime = Math.max(0, Math.min(t, (video.duration || t + 1) - 0.001)); } catch (e) { finish(false); }
   });
+}
+
+/* -------- multi-person tracking (up to 3 people per frame, separate analyses) -------- */
+function hipMidPt(pts) {
+  const a = pts[23], b = pts[24];
+  return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+}
+function assignTracks(tracks, dets, t, maxTracks) {
+  maxTracks = maxTracks || 3;
+  /* keep reliable detections only and drop duplicates of the same person */
+  const visOf = function (dd) { let s = 0; [11, 12, 23, 24, 25, 26, 27, 28].forEach(function (k) { s += dd.landmarks[k][2]; }); return s / 8; };
+  const cand = (dets || []).filter(function (d) { return d && d.landmarks && visOf(d) >= 0.45; });
+  cand.sort(function (a, b) { return visOf(b) - visOf(a); });
+  const uniq = [];
+  cand.forEach(function (d) {
+    const hm = hipMidPt(d.landmarks);
+    if (!isNum(hm[0]) || !isNum(hm[1])) return;
+    for (let i = 0; i < uniq.length; i++) {
+      const u = hipMidPt(uniq[i].landmarks);
+      if (Math.hypot(hm[0] - u[0], hm[1] - u[1]) < 0.12) return;
+    }
+    uniq.push(d);
+  });
+  dets = uniq;
+  const used = new Array(dets.length).fill(false);
+  tracks.forEach(function (tr) {
+    if (t - tr.lastT > 1.5) return;
+    let best = -1, bd = Infinity;
+    dets.forEach(function (d, i) {
+      if (used[i] || !d || !d.landmarks) return;
+      const hm = hipMidPt(d.landmarks);
+      const dist = Math.hypot(hm[0] - tr.lastPt[0], hm[1] - tr.lastPt[1]);
+      if (dist < bd) { bd = dist; best = i; }
+    });
+    const gate = Math.max(0.12, Math.min(0.25, 0.45 * Math.max(0.02, t - tr.lastT)));
+    if (best >= 0 && bd <= gate) {
+      const d = dets[best]; used[best] = true;
+      tr.frames.push({ t: t, p: d.landmarks, w: d.world });
+      tr.lastPt = hipMidPt(d.landmarks); tr.lastT = t;
+    }
+  });
+  dets.forEach(function (d, i) {
+    if (used[i] || !d || !d.landmarks) return;
+    if (tracks.length >= maxTracks) return;
+    tracks.push({ frames: [{ t: t, p: d.landmarks, w: d.world }], lastPt: hipMidPt(d.landmarks), lastT: t });
+  });
+  let mainTr = null;
+  tracks.forEach(function (tr) { if (!mainTr || tr.frames.length > mainTr.frames.length) mainTr = tr; });
+  let mainFrame = null;
+  if (mainTr && mainTr.lastT === t) mainFrame = mainTr.frames[mainTr.frames.length - 1];
+  return { main: mainFrame, tracks: tracks };
+}
+function collectTracks(tracks) {
+  const sorted = tracks.slice().sort(function (a, b) { return b.frames.length - a.frames.length; });
+  if (!sorted.length) return { main: [], extras: [] };
+  const mainTr = sorted[0];
+  const timeKey = function (t) { return Math.round(t * 50); };
+  const mainKeys = new Set(mainTr.frames.map(function (f) { return timeKey(f.t); }));
+  function overlapFrac(F, keys) {
+    let c = 0;
+    F.forEach(function (f) { if (keys.has(timeKey(f.t))) c++; });
+    return F.length ? c / F.length : 0;
+  }
+  const main = mainTr.frames.slice();
+  const extras = [];
+  function hipAt(F, t) {
+    let best = null, bd = Infinity;
+    for (let i = 0; i < F.length; i++) { const d = Math.abs(F[i].t - t); if (d < bd) { bd = d; best = F[i]; } }
+    return bd < 0.25 && best ? hipMidPt(best.p) : null;
+  }
+  sorted.slice(1).forEach(function (tr) {
+    const F = tr.frames;
+    if (F.length < 6) return;
+    /* temporally disjoint track = the same person walking another pass (e.g. back and forth) -> one report */
+    if (overlapFrac(F, mainKeys) < 0.15) {
+      F.forEach(function (f) { main.push(f); mainKeys.add(timeKey(f.t)); });
+      return;
+    }
+    if (F.length < 12) return;
+    const span = F[F.length - 1].t - F[0].t;
+    if (span < 1.5) return;
+    /* a separate person must be visible at the same time as the main walker, at a different place */
+    let ov = 0, diff = 0, n = 0;
+    F.forEach(function (f) {
+      const hm = hipAt(main, f.t);
+      if (!hm) return;
+      ov++; const hx = hipMidPt(f.p);
+      const d = Math.hypot(hx[0] - hm[0], hx[1] - hm[1]);
+      diff += d; n++;
+    });
+    if (ov < F.length * 0.5 || !n) return;
+    if ((diff / n) < 0.07) return;
+    extras.push({ label: 'Person ' + (extras.length + 2), frames: F });
+    /* merge later fragments of the same second walker (disjoint in time) */
+    for (let e = extras.length - 1; e >= 0; e--) {
+      for (let e2 = e - 1; e2 >= 0; e2--) {
+        const keys = new Set(extras[e2].frames.map(function (f) { return timeKey(f.t); }));
+        if (overlapFrac(extras[e].frames, keys) < 0.15) {
+          extras[e2].frames = extras[e2].frames.concat(extras[e].frames).sort(function (a, b) { return a.t - b.t; });
+          extras.splice(e, 1);
+          break;
+        }
+      }
+    }
+  });
+  extras.forEach(function (x, i) { x.label = 'Person ' + (i + 2); });
+  main.sort(function (a, b) { return a.t - b.t; });
+  return { main: main, extras: extras };
 }
 
 async function handleFile(file, isAuto) {
@@ -522,6 +634,8 @@ async function handleFile(file, isAuto) {
     SakibPose.resetTimeline();
     updateProgress('Analyzing video…', 0.03, '0 / ' + totalFrames + ' frames · ' + f(dur, 1) + ' s @ ' + f(fps, 1) + ' fps' + note + ' — you can cancel at any time.');
     let fails = 0;
+    const tracks = [];
+    let seenMain = 0;
     for (let i = 0; i < totalFrames; i++) {
       if (state.cancelAnalysis) throw new Error('__canceled__');
       const t = Math.min(dur - 0.001, i / fps);
@@ -529,27 +643,30 @@ async function handleFile(file, isAuto) {
       if (!ok) { fails++; if (fails > 12 && i < 20) throw new Error('Could not decode frames from this video.'); continue; }
       if (state.cancelAnalysis) throw new Error('__canceled__');
       try { actx.drawImage(v, 0, 0, AW, AH); } catch (e) { continue; }
-      let pts = null;
-      try { pts = SakibPose.detect(acan, t * 1000); } catch (e) { pts = null; }
-      if (pts) {
-        state.frames.push({ t: t, p: pts });
-        drawSkeleton(octx, AW, AH, pts, { angles: els.sOverlay.checked });
-        maybeSnapshotCanvas(acan, pts);
+      let dets = [];
+      try { dets = SakibPose.detectAll(acan, t * 1000) || []; } catch (e) { dets = []; }
+      const asg = assignTracks(tracks, dets, t, 3);
+      if (asg.main) {
+        seenMain++;
+        drawSkeleton(octx, AW, AH, asg.main.p, { angles: els.sOverlay.checked });
+        maybeSnapshotCanvas(acan, asg.main.p, t);
       } else {
         octx.clearRect(0, 0, AW, AH);
       }
       if (i % 2 === 0 || i === totalFrames - 1) {
         const frac = 0.03 + 0.9 * (i + 1) / totalFrames;
-        updateProgress('Analyzing video…', frac, 'Frame ' + (i + 1) + ' / ' + totalFrames + ' · pose found in ' + state.frames.length + ' frames · ' + f((performance.now() - tStart) / 1000, 0) + ' s elapsed');
+        updateProgress('Analyzing video…', frac, 'Frame ' + (i + 1) + ' / ' + totalFrames + ' · pose found in ' + seenMain + ' frames · ' + tracks.length + ' person(s) tracked · ' + f((performance.now() - tStart) / 1000, 0) + ' s elapsed');
         await new Promise(r => setTimeout(r, 0));
       }
     }
     octx.clearRect(0, 0, AW, AH);
+    const col = collectTracks(tracks);
+    state.frames = col.main;
     if (state.frames.length < 8) throw new Error('A person was detected in too few frames. Use a bright, side-view video with the full body visible.');
     updateProgress('Computing gait parameters…', 0.96, 'Detecting heel strikes, phases, joint angles and symmetry…');
     await new Promise(r => setTimeout(r, 30));
     const input = { type: 'file', fileName: file.name, duration: Math.round(dur * 100) / 100, fps: Math.round(fps * 10) / 10, frameCount: state.frames.length, width: vw, height: vh };
-    await finishAnalysis({ type: 'file', input, aspect: vw / vh, frames: state.frames, snapshot: state.snapshot, video: v, processingMs: performance.now() - tStart });
+    await finishAnalysis({ type: 'file', input, aspect: vw / vh, frames: state.frames, snapshot: state.snapshot, rawSnapshot: state.snapshotRaw ? { dataUrl: state.snapshotRaw, t: state.snapRawT } : null, video: v, processingMs: performance.now() - tStart, extraTracks: col.extras });
     setStatus('Analysis complete: ' + file.name + ' · ' + state.frames.length + ' frames analysed in ' + f((performance.now() - tStart) / 1000, 1) + ' s.');
   } catch (err) {
     console.error(err);
@@ -582,7 +699,15 @@ async function finishAnalysis(job) {
   analysis.profile.overall = analysis.clinical.classification.score;
   analysis.reportId = makeReportId();
   analysis.meta = { app: 'Sakib Gait Analyzer', version: APP_VERSION, engine: analysis.engine, processingMs: Math.round(job.processingMs || (performance.now() - t0)), reportName: 'Sakib Gait Report', copyright: '© 2026 S M Nazmuz Sakib' };
-  /* annotated analytical figures (biomechanical / kinesiological / clinical marking) */
+  /* appearance, clothing, footwear, body proportions (from one raw frame) */
+  if (typeof GaitAppearance !== 'undefined') {
+    try {
+      await new Promise(r => setTimeout(r, 10));
+      const wKg = parseFloat(patient.weightKg);
+      analysis.appearance = await GaitAppearance.evaluate(job.frames, job.rawSnapshot || null, job.aspect, (cal && cal.heightM) || 1.7, isNum(wKg) ? wKg : null);
+    } catch (e) { console.warn('appearance', e); analysis.appearance = null; }
+  }
+  /* annotated analytical figures (biomechanical / kinesiological / clinical / 3D motion) */
   if (typeof SakibFigures !== 'undefined') {
     try {
       updateProgress('Building annotated report figures…', 0.98, 'Marking joint angles, muscle groups and flagged findings on key frames…');
@@ -590,6 +715,32 @@ async function finishAnalysis(job) {
       analysis.figures = await SakibFigures.build(job, analysis);
     } catch (e) { console.warn('figures', e); analysis.figures = []; }
   }
+  /* separate analyses for other walking people in the same video */
+  const others = [];
+  if (job.extraTracks && job.extraTracks.length) {
+    let hist = loadHistory();
+    for (let k = 0; k < job.extraTracks.length; k++) {
+      const tr = job.extraTracks[k];
+      try {
+        const a2 = GaitCore.analyze(tr.frames, { aspect: job.aspect, calibration: cal, input: Object.assign({}, job.input, { fileName: (job.input.fileName || 'Video') + ' — ' + tr.label, frameCount: tr.frames.length }) });
+        if (!a2 || a2.error) continue;
+        const p2 = Object.assign({}, patient, { name: (patient.name || 'Participant') + ' — ' + tr.label, pid: patient.pid ? patient.pid + '-P' + (k + 2) : '' });
+        a2.patient = p2; a2.NORMS = GaitCore.NORMS; a2._patient = p2;
+        a2.clinical = GaitClinical.evaluate(a2);
+        if (typeof GaitAdvanced !== 'undefined') { try { a2.advanced = GaitAdvanced.evaluate(a2); } catch (e) { /* ignore */ } }
+        delete a2.NORMS; delete a2._patient;
+        a2.profile.overall = a2.clinical.classification.score;
+        a2.reportId = makeReportId();
+        a2.meta = { app: 'Sakib Gait Analyzer', version: APP_VERSION, engine: a2.engine, reportName: 'Sakib Gait Report', copyright: '© 2026 S M Nazmuz Sakib' };
+        const entry2 = { id: a2.reportId, createdAt: a2.createdAt, patient: p2, snapshot: null, analysis: a2,
+          summary: { label: a2.clinical.classification.label, score: a2.clinical.classification.score, speed: a2.spatiotemporal.speed_mps, cadence: a2.spatiotemporal.cadence_spm, impression: a2.clinical.classification.impressionTop, fallRisk: a2.clinical.classification.fallRisk, normal: a2.clinical.classification.isNormal } };
+        hist = hist.filter(e => e.id !== entry2.id); hist.unshift(entry2); if (hist.length > 25) hist = hist.slice(0, 25);
+        storeHistory(hist); renderHistory();
+        others.push({ label: tr.label, reportId: a2.reportId, frames: tr.frames.length, duration: Math.round((tr.frames[tr.frames.length - 1].t - tr.frames[0].t) * 10) / 10, speed: a2.spatiotemporal.speed_mps, cadence: a2.spatiotemporal.cadence_spm, score: a2.clinical.classification.score, classification: a2.clinical.classification.label, impression: a2.clinical.classification.impressionTop, flags: a2.clinical.flags.length });
+      } catch (e) { console.warn('extra track', e); }
+    }
+  }
+  analysis.multiPerson = { count: 1 + others.length, mainFrames: job.frames.length, others: others };
   const cur = { analysis: analysis, patient: patient, snapshot: job.snapshot || null, saved: false };
   setMode('idle');
   setStatus('Analysis complete. ' + analysis.quality.cyclesTotal + ' gait cycles, ' + analysis.input.frameCount + ' frames analysed, ' + (analysis.figures ? analysis.figures.length : 0) + ' annotated figures.');
@@ -601,9 +752,11 @@ async function finishAnalysis(job) {
 function showReport(cur) {
   state.current = cur;
   const a = cur.analysis;
+  state.lastReportError = null;
   try {
     GaitReport.render(els.reportSheet, a, cur.patient, { reportId: a.reportId, snapshot: cur.snapshot, appVersion: APP_VERSION, generatedAt: a.createdAt });
   } catch (e) {
+    state.lastReportError = String(e && e.stack ? e.stack : e);
     console.error(e);
     toast('Report rendering error: ' + e.message, 'error', 5000);
   }
@@ -754,18 +907,27 @@ async function runAutotest(params) {
     els.overlay.width = AW; els.overlay.height = AH;
     SakibPose.resetTimeline();
     const t0 = performance.now();
+    const aTracks = [];
+    const detHist = {};
     for (let i = 0; i < totalFrames; i++) {
       const t = Math.min(dur - 0.001, i / fps);
       const ok = await seekVideo(v, t);
       if (!ok) continue;
       actx.drawImage(v, 0, 0, AW, AH);
-      let pts = null;
-      try { pts = SakibPose.detect(acan, t * 1000); } catch (e) { pts = null; }
-      if (pts) { state.frames.push({ t: t, p: pts }); maybeSnapshotCanvas(acan, pts); }
+      let dets = [];
+      try { dets = SakibPose.detectAll(acan, t * 1000) || []; } catch (e) { dets = []; }
+      detHist[dets.length] = (detHist[dets.length] || 0) + 1;
+      const asg = assignTracks(aTracks, dets, t, 3);
+      if (asg.main) maybeSnapshotCanvas(acan, asg.main.p, t);
       if (i % 2 === 0) { updateProgress('Analyzing video…', (i + 1) / totalFrames, 'Frame ' + (i + 1) + ' / ' + totalFrames); await new Promise(r => setTimeout(r, 0)); }
     }
+    const aCol = collectTracks(aTracks);
+    out.trackSizes = aTracks.map(function (tr) { return tr.frames.length; });
+    out.detHist = detHist;
+    state.frames = aCol.main;
+    if (state.frames.length < 8) throw new Error('A person was detected in too few frames.');
     const input = { type: 'file', fileName: name, duration: Math.round(dur * 100) / 100, fps: fps, frameCount: state.frames.length, width: vw, height: vh };
-    const cur = await finishAnalysis({ type: 'file', input: input, aspect: vw / vh, frames: state.frames, snapshot: state.snapshot, video: v, processingMs: performance.now() - t0 });
+    const cur = await finishAnalysis({ type: 'file', input: input, aspect: vw / vh, frames: state.frames, snapshot: state.snapshot, rawSnapshot: state.snapshotRaw ? { dataUrl: state.snapshotRaw, t: state.snapRawT } : null, video: v, processingMs: performance.now() - t0, extraTracks: aCol.extras });
     out.ok = true;
     out.result = {
       reportId: cur.analysis.reportId,
@@ -779,11 +941,16 @@ async function runAutotest(params) {
       clinical: cur.analysis.clinical,
       advanced: cur.analysis.advanced,
       figures: (cur.analysis.figures || []).map(function (fg) { return Object.assign({}, fg, { image: String(fg.image || '').length }); }),
+      appearance: cur.analysis.appearance,
+      multiPerson: cur.analysis.multiPerson,
+      extended: (function () { try { return typeof GaitExtended !== 'undefined' ? GaitExtended.evaluate(cur.analysis).data : null; } catch (e) { return { error: String(e && e.message ? e.message : e) }; } })(),
+      motion3d: cur.analysis.motion3d ? { n: cur.analysis.motion3d.n, cycle: cur.analysis.motion3d.cycle, joints: Object.keys(cur.analysis.motion3d.joints).length, phases: cur.analysis.motion3d.phases } : null,
       flags: cur.analysis.clinical.flags.map(x => x.severity + ': ' + x.parameter + ' = ' + x.observed),
       cycles: cur.analysis.events.cycles.length,
       strikes: cur.analysis.events.strikes.length,
       snapshot: !!cur.snapshot,
       reportHtmlLength: els.reportSheet.innerHTML.length,
+      reportError: state.lastReportError || null,
       events: cur.analysis.events,
       curvesSample: { kneeL: cur.analysis.curves.knee.left.mean, kneeR: cur.analysis.curves.knee.right.mean }
     };

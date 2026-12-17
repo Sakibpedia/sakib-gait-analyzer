@@ -47,6 +47,6 @@ const apkDir = join(androidDir, 'app', 'build', 'outputs', 'apk', 'release');
 const apks = existsSync(apkDir) ? readdirSync(apkDir).filter(f => f.endsWith('.apk')) : [];
 if (!apks.length) { console.error('No APK produced'); process.exit(1); }
 mkdirSync(distDir, { recursive: true });
-const target = join(distDir, 'Sakib-Gait-Analyzer-1.0.0.apk');
+const target = join(distDir, 'Sakib-Gait-Analyzer-2.0.0.apk');
 copyFileSync(join(apkDir, apks[0]), target);
 console.log('APK written:', target, (statSync(target).size / 1048576).toFixed(1) + ' MB');

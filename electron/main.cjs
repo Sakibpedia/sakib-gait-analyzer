@@ -258,7 +258,7 @@ if (!AUTOTEST && !app.requestSingleInstanceLock()) {
     buildMenu();
     if (AUTOTEST) {
       mainWin = createWindow({ width: 1120, height: 1500, show: process.env.SAKIB_TEST_HIDE !== '1' });
-      mainWin.loadURL('app://bundle/index.html?autotest=1&dump=1&figs=1' + (process.env.SAKIB_TEST_PDF ? '&pdf=' + (process.env.SAKIB_TEST_PDF_MODE || '1') : '') + '&video=' + encodeURIComponent(TEST_VIDEO));
+      mainWin.loadURL('app://bundle/index.html?autotest=1&dump=1' + (process.env.SAKIB_SAVE_FIGS === '1' ? '&figs=1' : '') + (process.env.SAKIB_TEST_PDF ? '&pdf=' + (process.env.SAKIB_TEST_PDF_MODE || '1') : '') + '&video=' + encodeURIComponent(TEST_VIDEO));
     } else {
       mainWin = createWindow({});
       mainWin.loadURL('app://bundle/index.html');

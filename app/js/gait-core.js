@@ -117,6 +117,218 @@
     return l / r;
   }
 
+  /* ===================== v2.0 signal processing (3D world) ================= */
+  /* Zero-lag 4th-order Butterworth low-pass (2nd-order biquad, forward + backward).
+     Short gaps are linearly interpolated first; long gaps stay NaN. */
+  function zeroLagFilter(times, vals, cutoffHz) {
+    const n = vals.length;
+    const filled = fillSeries(times, vals, 0.35);
+    let dts = [];
+    for (let i = 1; i < n; i++) { const d = times[i] - times[i - 1]; if (isNum(d) && d > 1e-5) dts.push(d); }
+    const dt = median(dts) || 1 / 30;
+    const fs = 1 / dt;
+    const fc = Math.max(0.4, Math.min(cutoffHz || 6, 0.45 * fs));
+    const wc = Math.tan(Math.PI * fc / fs);
+    const k1 = Math.SQRT2 * wc, k2 = wc * wc, a0 = 1 + k1 + k2;
+    const b0 = k2 / a0, b1 = 2 * b0, b2 = b0;
+    const a1 = 2 * (k2 - 1) / a0, a2 = (1 - k1 + k2) / a0;
+    function run(src, reverse) {
+      const out = new Float64Array(n).fill(NaN);
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0, inSeg = false;
+      for (let q = 0; q < n; q++) {
+        const i = reverse ? n - 1 - q : q;
+        const x = src[i];
+        if (!isNum(x)) { inSeg = false; continue; }
+        if (!inSeg) { x1 = x2 = y1 = y2 = x; inSeg = true; }
+        const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y;
+        out[i] = y;
+      }
+      return out;
+    }
+    const fwd = run(filled.vals, false);
+    const out = run(fwd, true);
+    return { vals: out, cutoffHz: fc, fs: fs };
+  }
+
+  /* v2.0 motion pipeline.
+     - Camera viewing angle (obliquity from side-on) is estimated from the 3D world hip
+       axis (MediaPipe worldLandmarks).
+     - Image landmarks are visibility-gated (0.65 feet / 0.50 other joints), gap-filled and
+       filtered with a zero-lag 4th-order Butterworth low-pass (6 Hz at normal frame rates).
+     - The sagittal (forward, up) coordinates are reconstructed from the image landmarks,
+       with the forward component divided by cos(camera obliquity). This removes the 45 deg
+       oblique foreshortening while keeping the accurate image coordinates.
+     - Per-frame stature (in image height units) gives a dynamic pixel-to-metre scale. */
+  function prepareMotion(frames, S, aspect) {
+    const n = frames.length;
+    let wcount = 0;
+    for (let i = 0; i < n; i++) if (frames[i].w && frames[i].w.length >= 33) wcount++;
+    const hasWorld = wcount >= Math.max(4, Math.ceil(n * 0.5));
+
+    /* --- A. camera viewing angle + shoulder roll from 3D world landmarks --- */
+    const WKEYS = [11, 12, 23, 24];
+    const world = {};
+    let obliquityDeg = NaN, cosObliq = 1;
+    if (hasWorld) {
+      WKEYS.forEach(function (k) {
+        const xr = new Float64Array(n).fill(NaN), yr = new Float64Array(n).fill(NaN), zr = new Float64Array(n).fill(NaN);
+        for (let i = 0; i < n; i++) {
+          const w = frames[i].w, q = w && w[k]; if (!q) continue;
+          const p2 = frames[i].p && frames[i].p[k];
+          const v = (q.length > 3 && isNum(q[3])) ? q[3] : (p2 ? p2[2] : 1);
+          if (v >= 0.5 && isNum(q[0]) && isNum(q[1]) && isNum(q[2])) { xr[i] = q[0]; yr[i] = q[1]; zr[i] = q[2]; }
+        }
+        world[k] = { x: zeroLagFilter(S.t, xr, 6).vals, y: zeroLagFilter(S.t, yr, 6).vals, z: zeroLagFilter(S.t, zr, 6).vals };
+      });
+      const obls = [];
+      for (let i = 0; i < n; i++) {
+        const lx = world[24].x[i] - world[23].x[i], ly = world[24].y[i] - world[23].y[i], lz = world[24].z[i] - world[23].z[i];
+        if (isNum(lx) && isNum(ly) && isNum(lz)) {
+          const d = Math.hypot(lx, ly, lz);
+          if (d > 0.05 && d < 0.6) obls.push(Math.atan2(Math.hypot(lx, ly), Math.abs(lz)) * 180 / Math.PI);
+        }
+      }
+      obliquityDeg = median(obls);
+    }
+    const oblClamped = isNum(obliquityDeg) ? clamp(obliquityDeg, 0, 60) : 0;
+    cosObliq = Math.cos(oblClamped * Math.PI / 180);
+
+    /* --- B. filtered 2D image landmark series (visibility gate) --- */
+    const KEY = [0, 11, 12, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
+    const P = {};
+    let cutoffHz = 6, fs = 30;
+    KEY.forEach(function (k) {
+      const xr = new Float64Array(n).fill(NaN), yr = new Float64Array(n).fill(NaN);
+      for (let i = 0; i < n; i++) {
+        const p = frames[i].p && frames[i].p[k]; if (!p) continue;
+        const gate = k >= 27 ? 0.65 : 0.50;
+        if (p[2] >= gate && isNum(p[0]) && isNum(p[1])) { xr[i] = p[0] * aspect; yr[i] = p[1]; }
+      }
+      const fx = zeroLagFilter(S.t, xr, 6); cutoffHz = fx.cutoffHz; fs = fx.fs;
+      P[k] = { x: fx.vals, y: zeroLagFilter(S.t, yr, 6).vals };
+    });
+
+    /* --- C. walking direction in the image plane from foot progression (heel -> toe) --- */
+    const fdx = [], fdy = [];
+    for (let i = 0; i < n; i++) {
+      [[29, 31], [30, 32]].forEach(function (q) {
+        const ax = P[q[1]].x[i] - P[q[0]].x[i], ay = P[q[1]].y[i] - P[q[0]].y[i];
+        if (isNum(ax) && isNum(ay)) { const L = Math.hypot(ax, ay); if (L > 0.015 && L < 0.4) { fdx.push(ax / L); fdy.push(ay / L); } }
+      });
+    }
+    let f2x = median(fdx), f2y = median(fdy);
+    if (!isNum(f2x) || !isNum(f2y) || Math.hypot(f2x, f2y) < 0.3) { f2x = 1; f2y = 0; }
+    const f2n = Math.hypot(f2x, f2y); f2x /= f2n; f2y /= f2n;
+
+    /* --- D. sagittal (forward, up) coordinates, corrected for the oblique view ---
+       image vector = F * cos(obliq) * (f2x, f2y) + U * (0, -1)  --> solve for F and U */
+    const a = cosObliq * f2x, b = cosObliq * f2y;
+    const useSag = hasWorld && Math.abs(a) > 0.22;
+    const F = {}, U = {};
+    KEY.forEach(function (k) {
+      const fa = new Float64Array(n).fill(NaN), ua = new Float64Array(n).fill(NaN);
+      if (useSag) {
+        for (let i = 0; i < n; i++) {
+          const x = P[k].x[i], y = P[k].y[i];
+          if (isNum(x) && isNum(y)) { const Fv = x / a; fa[i] = Fv; ua[i] = b * Fv - y; }
+        }
+      }
+      F[k] = fa; U[k] = ua;
+    });
+
+    /* --- E. per-frame body stature in image height units (dynamic scale source) --- */
+    const stature2D = new Float64Array(n).fill(NaN);
+    for (let i = 0; i < n; i++) {
+      const nose = P[0].y[i];
+      let foot = -Infinity;
+      [27, 28, 29, 30, 31, 32].forEach(function (k) { const y = P[k].y[i]; if (isNum(y) && y > foot) foot = y; });
+      if (isNum(nose) && isFinite(foot)) {
+        const st = (foot - nose) / 0.905;
+        if (st > 0.15 && st < 1.3) stature2D[i] = st;
+      }
+    }
+
+    /* --- F. foot landmark confidence (2D visibility) --- */
+    let footOk = 0, footTot = 0;
+    for (let i = 0; i < n; i++) {
+      const p = frames[i].p; if (!p) continue;
+      footTot++;
+      const vmin = Math.min(p[27][2], p[28][2], p[29][2], p[30][2], p[31][2], p[32][2]);
+      if (vmin >= 0.65) footOk++;
+    }
+    return {
+      hasWorld: hasWorld, useSag: useSag, obliquityDeg: obliquityDeg, cosObliq: cosObliq, world: world,
+      P: P, F: F, U: U, fwd2DX: f2x, fwd2DY: f2y, stature2D: stature2D,
+      footVisPct: footTot ? 100 * footOk / footTot : NaN, cutoffHz: cutoffHz, fs: fs
+    };
+  }
+
+  /* Sagittal joint angles from the oblique-corrected sagittal coordinates (F, U). */
+  function worldAnglesAt(WP, i) {
+    const out = {};
+    function gF(k) { const a = WP.F[k]; return a ? a[i] : NaN; }
+    function gU(k) { const a = WP.U[k]; return a ? a[i] : NaN; }
+    function midF(p, q) { const x = gF(p), y = gF(q); return isNum(x) && isNum(y) ? (x + y) / 2 : NaN; }
+    function midU(p, q) { const x = gU(p), y = gU(q); return isNum(x) && isNum(y) ? (x + y) / 2 : NaN; }
+    function pv(f1, u1, f0, u0) {
+      if (!isNum(f1) || !isNum(u1) || !isNum(f0) || !isNum(u0)) return null;
+      return [f1 - f0, u1 - u0];
+    }
+    function kneeSide(hip, knee, ankle) {
+      const t = pv(gF(knee), gU(knee), gF(hip), gU(hip));   // thigh: hip -> knee
+      const s = pv(gF(ankle), gU(ankle), gF(knee), gU(knee)); // shank: knee -> ankle
+      if (!t || !s) return NaN;
+      const cross = t[0] * s[1] - t[1] * s[0], dot = t[0] * s[0] + t[1] * s[1];
+      const phi = Math.atan2(cross, dot) * 180 / Math.PI;
+      let k = -phi;
+      if (Math.abs(k) < 2.5) k = 0;
+      return clamp(k, -8, 140);
+    }
+    function hipSide(shoulder, hip, knee) {
+      const u = pv(gF(shoulder), gU(shoulder), gF(hip), gU(hip)); // trunk: hip -> shoulder
+      const v = pv(gF(knee), gU(knee), gF(hip), gU(hip));        // thigh: hip -> knee
+      if (!u || !v) return NaN;
+      const trunkTilt = Math.atan2(u[0], u[1]) * 180 / Math.PI;
+      const thighFromDown = Math.atan2(v[0], -v[1]) * 180 / Math.PI;
+      return clamp(thighFromDown + trunkTilt, -30, 130);
+    }
+    function ankleSide(knee, ankle, heel, toe) {
+      if (!isNum(gF(heel)) || !isNum(gF(toe)) || !isNum(gF(knee)) || !isNum(gF(ankle))) return NaN;
+      const s = pv(gF(knee), gU(knee), gF(ankle), gU(ankle)); // shank: ankle -> knee
+      const f = pv(gF(toe), gU(toe), gF(heel), gU(heel));     // foot: heel -> toe
+      if (!s || !f) return NaN;
+      const fl = Math.hypot(f[0], f[1]);
+      if (fl < 0.015 || fl > 0.4) return NaN;
+      const cross = s[0] * f[1] - s[1] * f[0], dot = s[0] * f[0] + s[1] * f[1];
+      const theta = Math.atan2(cross, dot) * 180 / Math.PI;
+      return clamp(theta + 90, -45, 35);
+    }
+    out.kneeL = kneeSide(LM.LHIP, LM.LKNEE, LM.LANKLE);
+    out.kneeR = kneeSide(LM.RHIP, LM.RKNEE, LM.RANKLE);
+    out.hipL = hipSide(LM.LSHOULDER, LM.LHIP, LM.LKNEE);
+    out.hipR = hipSide(LM.RSHOULDER, LM.RHIP, LM.RKNEE);
+    out.ankleL = ankleSide(LM.LKNEE, LM.LANKLE, LM.LHEEL, LM.LFOOT);
+    out.ankleR = ankleSide(LM.RKNEE, LM.RANKLE, LM.RHEEL, LM.RFOOT);
+    /* trunk forward lean: hip mid -> shoulder mid, 0 = upright, positive = forward */
+    const us = pv(midF(11, 12), midU(11, 12), midF(23, 24), midU(23, 24));
+    out.lean = us ? Math.atan2(us[0], us[1]) * 180 / Math.PI : NaN;
+    /* shoulder roll (tilt out of horizontal) from 3D world landmarks */
+    if (WP.world && WP.world[11] && WP.world[12]) {
+      const w11 = WP.world[11], w12 = WP.world[12];
+      const sx = w12.x[i] - w11.x[i], sy = w12.y[i] - w11.y[i], sz = w12.z[i] - w11.z[i];
+      const L = Math.hypot(sx, sy, sz);
+      out.tilt = (isNum(sx) && L > 0.05) ? Math.asin(clamp(Math.abs(sy) / L, 0, 1)) * 180 / Math.PI : NaN;
+    } else out.tilt = NaN;
+    /* forward ankle reach relative to hip centre (sagittal image units) */
+    out.ankRelL = gF(27) - midF(23, 24);
+    out.ankRelR = gF(28) - midF(23, 24);
+    /* wrist forward position relative to shoulder (sagittal image units) */
+    out.wrelL = gF(15) - gF(11);
+    out.wrelR = gF(16) - gF(12);
+    return out;
+  }
+
   /* ------------------------- series construction -------------------------- */
   function buildSeries(frames, aspect) {
     const n = frames.length;
@@ -183,6 +395,9 @@
       }
     }
     facing = facingSign;
+
+    /* v2.0 motion pipeline (3D camera-angle guide + oblique-corrected sagittal kinematics) */
+    S.world = prepareMotion(frames, S, aspect);
 
     /* Pass 2: derived signals */
     for (let i = 0; i < n; i++) {
@@ -260,6 +475,16 @@
       if (isNum(S.pelX[i])) {
         if (V(LM.LANKLE) > 0.25) S.ankRelL[i] = facing * (p[LM.LANKLE][0] * aspect - S.pelX[i]);
         if (V(LM.RANKLE) > 0.25) S.ankRelR[i] = facing * (p[LM.RANKLE][0] * aspect - S.pelX[i]);
+      }
+      /* v2.0: replace 2D angles and lengths with oblique-corrected sagittal values */
+      if (S.world && S.world.useSag) {
+        const A = worldAnglesAt(S.world, i);
+        S.kneeL[i] = A.kneeL; S.kneeR[i] = A.kneeR;
+        S.hipL[i] = A.hipL; S.hipR[i] = A.hipR;
+        S.ankleL[i] = A.ankleL; S.ankleR[i] = A.ankleR;
+        S.lean[i] = A.lean; S.tilt[i] = A.tilt;
+        S.ankRelL[i] = A.ankRelL; S.ankRelR[i] = A.ankRelR;
+        S.wrelL[i] = A.wrelL; S.wrelR[i] = A.wrelR;
       }
     }
     S.facing = facing;
@@ -464,6 +689,80 @@
     const isTreadmill = cal.mode === 'treadmill';
     const beltSpeed = (cal.treadmillKmh || 4) / 3.6;
 
+    /* v2.0: dynamic per-frame stature scale (image-height stature from oblique-corrected landmarks) */
+    const WP = (S.world && S.world.useSag) ? S.world : null;
+    let WPscale = null;
+    if (WP) {
+      const stature = WP.stature2D;
+      const heightM0 = cal.heightM || 1.7;
+      const sMask = new Uint8Array(n);
+      let anySt = 0;
+      for (let i = 0; i < n; i++) if (isNum(stature[i])) { sMask[i] = 1; anySt++; }
+      const globalStat = anySt ? median(Array.prototype.slice.call(stature)) : NaN;
+      const globalFac = (isNum(globalStat) && globalStat > 0.15) ? heightM0 / globalStat : 2.3;
+      const roll = anySt ? medianSeries(S.t, stature, sMask, 0.6) : null;
+      const fac = new Float64Array(n).fill(globalFac);
+      if (roll) for (let i = 0; i < n; i++) if (isNum(roll[i]) && roll[i] > 0.1) fac[i] = clamp(heightM0 / roll[i], globalFac * 0.65, globalFac * 1.6);
+      function fArr(k) {
+        const a = new Float64Array(n).fill(NaN), src = WP.F[k];
+        for (let i = 0; i < n; i++) if (isNum(src[i])) a[i] = src[i] * fac[i];
+        return a;
+      }
+      function relArr(k1, k0) {
+        const a = new Float64Array(n).fill(NaN);
+        for (let i = 0; i < n; i++) {
+          const x1 = WP.F[k1][i], x0 = WP.F[k0][i];
+          if (isNum(x1) && isNum(x0)) a[i] = (x1 - x0) * fac[i];
+        }
+        return a;
+      }
+      /* vertical pelvis oscillation: hip height after removing the linear forward-position trend
+         (walking toward/away from the camera moves the pelvis vertically in the image) */
+      const pelUp = new Float64Array(n).fill(NaN);
+      const hipYm = new Float64Array(n).fill(NaN);
+      const px = [], py = [];
+      for (let i = 0; i < n; i++) {
+        const y1 = WP.P[23].y[i], y2 = WP.P[24].y[i], f1 = WP.F[23][i], f2 = WP.F[24][i];
+        if (isNum(y1) && isNum(y2) && isNum(f1) && isNum(f2)) {
+          hipYm[i] = (y1 + y2) / 2;
+          const fx = (f1 + f2) / 2;
+          px.push(fx); py.push(hipYm[i]);
+        }
+      }
+      if (px.length > 6) {
+        let sx = 0, sy = 0; for (let k = 0; k < px.length; k++) { sx += px[k]; sy += py[k]; }
+        const mx = sx / px.length, my = sy / px.length;
+        let num = 0, den = 0;
+        for (let k = 0; k < px.length; k++) { num += (px[k] - mx) * (py[k] - my); den += (px[k] - mx) * (px[k] - mx); }
+        const slope = den > 1e-9 ? num / den : 0;
+        for (let i = 0; i < n; i++) {
+          if (isNum(hipYm[i])) {
+            const fx = (isNum(WP.F[23][i]) && isNum(WP.F[24][i])) ? (WP.F[23][i] + WP.F[24][i]) / 2 : mx;
+            pelUp[i] = -(hipYm[i] - (my + slope * (fx - mx))) * fac[i];
+          }
+        }
+      }
+      const ankL = fArr(27), ankR = fArr(28);
+      const hipF = new Float64Array(n).fill(NaN);
+      for (let i = 0; i < n; i++) {
+        const a = WP.F[23][i], b = WP.F[24][i];
+        if (isNum(a) && isNum(b)) hipF[i] = ((a + b) / 2) * fac[i];
+      }
+      const relL = new Float64Array(n).fill(NaN), relR = new Float64Array(n).fill(NaN);
+      for (let i = 0; i < n; i++) {
+        if (isNum(ankL[i]) && isNum(hipF[i])) relL[i] = ankL[i] - hipF[i];
+        if (isNum(ankR[i]) && isNum(hipF[i])) relR[i] = ankR[i] - hipF[i];
+      }
+      S.ankRelL = relL; S.ankRelR = relR;
+      WPscale = {
+        fac: fac, globalFac: globalFac,
+        scaleMode: isNum(globalStat) ? 'Dynamic per-frame stature (oblique-corrected)' : 'Body height (default scale)',
+        fwd2DX: WP.fwd2DX, fwd2DY: WP.fwd2DY,
+        ankFwdL: ankL, ankFwdR: ankR,
+        armRelL: relArr(15, 11), armRelR: relArr(16, 12), pelUp: pelUp
+      };
+    }
+
     /* filled + smoothed working copies */
     function makeWork(arr, maxJump) {
       const f = fillSeries(S.t, arr, 0.3);
@@ -481,7 +780,20 @@
       const med = medianSeries(S.t, base, f.mask, 0.24);
       return { vals: f.vals, mask: f.mask, sm: smoothSeries(S.t, med, f.mask, 0.14) };
     }
-    const W = {
+    function workFilled(arr) {
+      const f = fillSeries(S.t, arr, 0.3);
+      return { vals: f.vals, mask: f.mask, sm: f.vals };
+    }
+    const W = WPscale ? {
+      kneeL: workFilled(S.kneeL), kneeR: workFilled(S.kneeR),
+      hipL: workFilled(S.hipL), hipR: workFilled(S.hipR),
+      ankleL: workFilled(S.ankleL), ankleR: workFilled(S.ankleR),
+      lean: workFilled(S.lean), tilt: workFilled(S.tilt),
+      pelX: makeWork(S.pelX), pelY: makeWork(S.pelY),
+      wrelL: workFilled(S.wrelL), wrelR: workFilled(S.wrelR),
+      cL: makeWork(S.cL), cR: makeWork(S.cR),
+      fxL: makeWork(S.fxL), fxR: makeWork(S.fxR)
+    } : {
       kneeL: makeWork(S.kneeL), kneeR: makeWork(S.kneeR),
       hipL: makeWork(S.hipL), hipR: makeWork(S.hipR),
       ankleL: makeWork(S.ankleL, 14), ankleR: makeWork(S.ankleR, 14),
@@ -494,9 +806,21 @@
 
     /* ---------------- heel strikes ---------------- */
     /* initial contact (heel strike) = peak forward reach of the ankle relative to the pelvis */
-    const strikeOpts = { minSep: 0.55, promFactor: 0.2, minProm: 0.004 };
-    let strikesL = detectHeelStrikes(S.t, S.ankRelL, strikeOpts);
-    let strikesR = detectHeelStrikes(S.t, S.ankRelR, strikeOpts);
+    let strikesL, strikesR;
+    if (WPscale) {
+      /* heel strike: peak of the left-right ankle separation (left ahead = left strike, right ahead = right strike) */
+      const diffArr = new Float64Array(n).fill(NaN), negArr = new Float64Array(n).fill(NaN);
+      for (let i = 0; i < n; i++) {
+        if (isNum(S.ankRelL[i]) && isNum(S.ankRelR[i])) { diffArr[i] = S.ankRelL[i] - S.ankRelR[i]; negArr[i] = -diffArr[i]; }
+      }
+      const so = { minSep: 0.45, promFactor: 0.28, minProm: 0.02 };
+      strikesL = detectHeelStrikes(S.t, diffArr, so);
+      strikesR = detectHeelStrikes(S.t, negArr, so);
+    } else {
+      const strikeOpts = { minSep: 0.55, promFactor: 0.2, minProm: 0.004 };
+      strikesL = detectHeelStrikes(S.t, S.ankRelL, strikeOpts);
+      strikesR = detectHeelStrikes(S.t, S.ankRelR, strikeOpts);
+    }
     if (strikesL.length + strikesR.length < 2) {
       /* fallback: vertical foot-contact signal */
       strikesL = detectHeelStrikes(S.t, S.cL);
@@ -514,11 +838,13 @@
        within one stride; remove the weaker of conflicting same-side strikes. */
     (function reconcile() {
       let changed = true, guard = 0;
-      while (changed && guard++ < 100) {
+      while (changed && guard++ < 200) {
         changed = false;
         for (let i = 0; i + 1 < strikes.length; i++) {
-          if (strikes[i].side === strikes[i + 1].side && (strikes[i + 1].t - strikes[i].t) < 0.8) {
-            const drop = strikes[i].prom >= strikes[i + 1].prom ? i + 1 : i;
+          const dt = strikes[i + 1].t - strikes[i].t;
+          /* same foot twice inside one stride, or two strikes impossibly close in time */
+          if ((strikes[i].side === strikes[i + 1].side && dt < 0.55) || dt < 0.25) {
+            const drop = (strikes[i].prom || 0) >= (strikes[i + 1].prom || 0) ? i + 1 : i;
             strikes.splice(drop, 1);
             changed = true;
             break;
@@ -592,14 +918,29 @@
       steps.push({ from: a.side, to: b.side, t0: a.t, t1: b.t, time: dt });
     }
 
-    /* ---------------- speed & lengths ---------------- */
+    /* ---------------- speed & lengths (hip-relative 3D in v2.0) ---------------- */
     const pelXa = sampleAt(S.t, W.pelX.vals, walkStart);
     const pelXb = sampleAt(S.t, W.pelX.vals, walkEnd);
-    let distance = isNum(pelXa) && isNum(pelXb) ? (pelXb - pelXa) * facing : 0;
-    let walkSpeed = (!isTreadmill && distance > 0) ? distance / walkDur : (isTreadmill ? beltSpeed : NaN);
-    if (!isTreadmill && !(distance > 0.05)) { distance = 0; walkSpeed = NaN; }
+    const pelvisImageDistance = isNum(pelXa) && isNum(pelXb) ? Math.max(0, (pelXb - pelXa) * facing) * scale : 0;
+    const imgSpeed = pelvisImageDistance / walkDur;
+    const imgVisited = [];
+    for (let i = 0; i < n; i++) if (S.t[i] >= walkStart && S.t[i] <= walkEnd && isNum(S.pelX[i])) imgVisited.push(S.pelX[i] / aspect);
+    const imgRange = imgVisited.length > 3 ? (maxOf(imgVisited) - minOf(imgVisited)) : NaN;
 
     function stepLengthFor(st) {
+      if (WPscale) {
+        /* distance between the two ankles at heel strike (hip-relative, 3D metric) */
+        const arrNew = st.to === 'left' ? WPscale.ankFwdL : WPscale.ankFwdR;
+        const arrOld = st.from === 'left' ? WPscale.ankFwdL : WPscale.ankFwdR;
+        const pNew = sampleAt(S.t, arrNew, st.t1);
+        const pOld = sampleAt(S.t, arrOld, st.t1);
+        if (isNum(pNew) && isNum(pOld)) {
+          const L = Math.abs(pNew - pOld);
+          if (L > 0.03 && L < 1.5) return L;
+        }
+        if (isTreadmill) return beltSpeed * st.time;
+        return NaN;
+      }
       if (isTreadmill) {
         const fxNew = st.to === 'left' ? W.fxL : W.fxR;
         const fxOld = st.from === 'left' ? W.fxL : W.fxR;
@@ -615,9 +956,16 @@
     steps.forEach(function (st) { st.length = stepLengthFor(st); });
     const stepsLR = steps.filter(function (s) { return s.from === 'left' && s.to === 'right'; }).map(function (s) { return s.length; });
     const stepsRL = steps.filter(function (s) { return s.from === 'right' && s.to === 'left'; }).map(function (s) { return s.length; });
+    const stepLenMean = mean(steps.map(function (s) { return s.length; }).filter(isNum));
 
     function cycleLength(c) {
       if (isTreadmill) return beltSpeed * c.strideTime;
+      if (WPscale) {
+        /* stride = the two consecutive steps inside this cycle */
+        const inside = steps.filter(function (s) { return s.t0 >= c.tStart - 0.12 && s.t1 <= c.tEnd + 0.12 && isNum(s.length); });
+        if (inside.length >= 2) return inside.reduce(function (a, s) { return a + s.length; }, 0);
+        return isNum(stepLenMean) ? 2 * stepLenMean : NaN;
+      }
       const x0 = sampleAt(S.t, W.pelX.vals, c.tStart), x1 = sampleAt(S.t, W.pelX.vals, c.tEnd);
       if (isNum(x0) && isNum(x1)) return Math.abs(x1 - x0) * scale;
       return NaN;
@@ -640,8 +988,20 @@
     if (strikes.length >= 2) cadence = 60 * (strikes.length - 1) / (strikes[strikes.length - 1].t - strikes[0].t);
     else if (isNum(mean(steps.map(function (s) { return s.time; })))) cadence = 60 / mean(steps.map(function (s) { return s.time; }));
 
+    let walkSpeed;
+    if (isTreadmill) walkSpeed = beltSpeed;
+    else if (WPscale && isNum(stepLenMean) && isNum(cadence)) walkSpeed = stepLenMean * cadence / 60;
+    else walkSpeed = pelvisImageDistance > 0.05 ? pelvisImageDistance / walkDur : NaN;
+    if (!isTreadmill && !isNum(walkSpeed) && WPscale && cycleSpeeds.length) walkSpeed = Math.abs(mean(cycleSpeeds));
+    const distance = isTreadmill ? beltSpeed * walkDur : (isNum(walkSpeed) ? walkSpeed * walkDur : 0);
     const speedPrimary = isTreadmill ? beltSpeed :
-      (cycleSpeeds.length >= 2 ? Math.abs(mean(cycleSpeeds)) : (isNum(walkSpeed) ? walkSpeed : Math.abs(mean(cycleSpeeds))));
+      (WPscale && isNum(walkSpeed) ? walkSpeed : (cycleSpeeds.length >= 2 ? Math.abs(mean(cycleSpeeds)) : (isNum(walkSpeed) ? walkSpeed : Math.abs(mean(cycleSpeeds)))));
+
+    /* moving-camera (panning) detection: hip stays central in the frame while the person is clearly walking */
+    let panningDetected = false;
+    if (WPscale && isNum(walkSpeed) && walkSpeed > 0.35 && allCycles.length >= 1) {
+      if ((isNum(imgRange) && imgRange < 0.15) || imgSpeed < 0.35 * walkSpeed) panningDetected = true;
+    }
     if (!isTreadmill && !isNum(walkSpeed) && !(cycleSpeeds.length)) warnings.push('Walking speed could not be estimated. Check calibration and camera position (side view, full body in frame).');
 
     /* ---------------- stance / swing / support fractions ---------------- */
@@ -746,18 +1106,19 @@
     for (let i = 0; i < n; i++) if (S.t[i] >= walkStart && S.t[i] <= walkEnd && S.valid[i] && isNum(S.lean[i])) leanVals.push(S.lean[i]);
     const tiltVals = [];
     for (let i = 0; i < n; i++) if (S.t[i] >= walkStart && S.t[i] <= walkEnd && S.valid[i] && isNum(S.tilt[i])) tiltVals.push(Math.abs(S.tilt[i]));
-    function amp(times, arr, t0, t1) {
+    function ampBase(times, arr, t0, t1) {
       const v = [];
       for (let i = 0; i < times.length; i++) if (times[i] >= t0 && times[i] <= t1 && isNum(arr[i])) v.push(arr[i]);
-      return v.length > 4 ? (percentile(v, 0.95) - percentile(v, 0.05)) * scale : NaN;
+      return v.length > 4 ? (percentile(v, 0.95) - percentile(v, 0.05)) : NaN;
     }
-    const armL = amp(S.t, W.wrelL.sm, walkStart, walkEnd);
-    const armR = amp(S.t, W.wrelR.sm, walkStart, walkEnd);
+    const armL = WPscale ? ampBase(S.t, WPscale.armRelL, walkStart, walkEnd) : ampBase(S.t, W.wrelL.sm, walkStart, walkEnd) * scale;
+    const armR = WPscale ? ampBase(S.t, WPscale.armRelR, walkStart, walkEnd) : ampBase(S.t, W.wrelR.sm, walkStart, walkEnd) * scale;
+    const oscillation = WPscale ? ampBase(S.t, WPscale.pelUp, walkStart, walkEnd) : ampBase(S.t, W.pelY.sm, walkStart, walkEnd) * scale;
     const trunk = {
       leanMean: mean(leanVals), leanAbsMean: mean(leanVals.map(Math.abs)),
       leanMax: maxOf(leanVals), leanMin: minOf(leanVals),
       tiltMean: mean(tiltVals), tiltMax: maxOf(tiltVals),
-      oscillation_m: amp(S.t, W.pelY.sm, walkStart, walkEnd),
+      oscillation_m: oscillation,
       armLeft_m: armL, armRight_m: armR,
       armAsymPct: asymPct(armL, armR)
     };
@@ -799,16 +1160,81 @@
       ankle: { left: buildCurve(W.ankleL, cyclesL), right: buildCurve(W.ankleR, cyclesR) }
     };
 
+    /* ---------------- 3D motion reconstruction (for 3D skeleton report figures) ---------------- */
+    let motion3d = null;
+    if (WPscale) {
+      const c0 = allCycles.length ? allCycles[Math.floor(allCycles.length / 2)] : { tStart: walkStart, tEnd: walkEnd };
+      const N = 21;
+      const JK = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
+      const LAT = { 0: 0, 11: -0.11, 12: 0.11, 13: -0.13, 14: 0.13, 15: -0.13, 16: 0.13, 23: -0.085, 24: 0.085, 25: -0.075, 26: 0.075, 27: -0.065, 28: 0.065, 29: -0.062, 30: 0.062, 31: -0.06, 32: 0.06 };
+      const hM = (cal.heightM || 1.7) / 1.7;
+      function interp(arr, tt) {
+        if (!arr) return NaN;
+        const t = S.t, nA = arr.length;
+        if (tt <= t[0]) return arr[0];
+        if (tt >= t[nA - 1]) return arr[nA - 1];
+        let lo = 0, hi = nA - 1;
+        while (hi - lo > 1) { const md = (lo + hi) >> 1; if (t[md] <= tt) lo = md; else hi = md; }
+        const a = arr[lo], b = arr[hi];
+        const w = (tt - t[lo]) / Math.max(1e-6, t[hi] - t[lo]);
+        if (!isNum(a) && !isNum(b)) return NaN;
+        if (!isNum(a)) return b;
+        if (!isNum(b)) return a;
+        return a + w * (b - a);
+      }
+      function idxAt(tt) {
+        const t = S.t, nA = t.length;
+        if (tt <= t[0]) return 0;
+        if (tt >= t[nA - 1]) return nA - 1;
+        let lo = 0, hi = nA - 1;
+        while (hi - lo > 1) { const md = (lo + hi) >> 1; if (t[md] <= tt) lo = md; else hi = md; }
+        return (tt - t[lo]) < (t[hi] - tt) ? lo : hi;
+      }
+      const joints = {};
+      JK.forEach(function (k) { joints[k] = []; });
+      for (let j = 0; j < N; j++) {
+        const tt = c0.tStart + (c0.tEnd - c0.tStart) * j / (N - 1);
+        const hf = (interp(WP.F[23], tt) + interp(WP.F[24], tt)) / 2;
+        const hu = (interp(WP.U[23], tt) + interp(WP.U[24], tt)) / 2;
+        const fM = WPscale.fac[idxAt(tt)] || WPscale.globalFac || 1;
+        JK.forEach(function (k) {
+          const f = interp(WP.F[k], tt), u = interp(WP.U[k], tt);
+          let fw = (f - hf) * fM, uw = (u - hu) * fM;
+          if (!isNum(fw)) fw = 0; if (!isNum(uw)) uw = 0;
+          joints[k].push([round(fw, 3), round(LAT[k] * hM, 3), round(uw, 3)]);
+        });
+      }
+      const phaseNames = ['Initial contact', 'Loading response', 'Mid-stance', 'Terminal stance', 'Pre-swing', 'Initial swing', 'Mid-swing', 'Terminal swing'];
+      const phases = [];
+      for (let j = 0; j < N; j++) {
+        const p = 100 * j / (N - 1);
+        const stP = isNum(c0.stancePct) ? c0.stancePct : 60;
+        phases.push({ pct: p, name: p < 10 ? phaseNames[1] : p < stP * 0.5 ? phaseNames[2] : p < stP - 10 ? phaseNames[3] : p < stP ? phaseNames[4] : p < stP + 13 ? phaseNames[5] : p < stP + 27 ? phaseNames[6] : p < 95 ? phaseNames[7] : phaseNames[0] });
+      }
+      motion3d = {
+        cycle: { side: c0.side, tStart: round(c0.tStart, 3), tEnd: round(c0.tEnd, 3), toeOff: round(c0.toeOff, 3), strideTime: round(c0.strideTime, 3), stancePct: round(c0.stancePct, 1) },
+        n: N, pct: phases.map(function (x) { return round(x.pct, 1); }),
+        phases: phases.map(function (x) { return x.name; }),
+        joints: joints,
+        note: 'Sagittal forward/up reconstructed from filtered 2D landmarks with camera-obliquity correction; lateral (x) offset estimated from body proportions (shoulder/hip ±0.11/0.085 m, knees ±0.075 m, ankles ±0.065 m scaled to height).'
+      };
+    }
+
     /* ---------------- speed / velocity series (for timeline chart) ---------------- */
     const tGrid = [];
     const speedSeries = [];
     const stepT = Math.max(0.05, (S.t[n - 1] - S.t[0]) / 400);
     for (let tt = S.t[0]; tt <= S.t[n - 1] + 1e-9; tt += stepT) {
-      const v = isTreadmill ? beltSpeed : (function () {
+      let v = NaN;
+      if (isTreadmill) v = beltSpeed;
+      else if (WPscale) {
+        for (let k = 0; k < allCycles.length; k++) {
+          if (tt >= allCycles[k].tStart && tt <= allCycles[k].tEnd && isNum(allCycles[k].speed)) { v = allCycles[k].speed; break; }
+        }
+      } else {
         const x1 = sampleAt(S.t, W.pelX.vals, tt - 0.15), x2 = sampleAt(S.t, W.pelX.vals, tt + 0.15);
-        if (!isNum(x1) || !isNum(x2)) return NaN;
-        return Math.abs(x2 - x1) * scale / 0.3;
-      })();
+        if (isNum(x1) && isNum(x2)) v = Math.abs(x2 - x1) * scale / 0.3;
+      }
       tGrid.push(round(tt, 2));
       speedSeries.push(isNum(v) ? round(v, 2) : null);
     }
@@ -873,17 +1299,40 @@
     })();
     profile.posture = clamp(100 - clamp((Math.abs(trunk.leanMean) - 8) * 5, 0, 45) - clamp((trunk.tiltMean - 3) * 8, 0, 25) - clamp(((isNum(trunk.armAsymPct) ? trunk.armAsymPct : 0) - 15) * 0.8, 0, 25), 0, 100);
 
-    /* ---------------- confidence ---------------- */
+    /* ---------------- confidence & recording quality gate ---------------- */
     let conf = 0;
     const cyclesTotal = allCycles.length;
     if (validPct >= 85) conf += 35; else if (validPct >= 70) conf += 25; else if (validPct >= 50) conf += 12;
     if (cyclesTotal >= 4) conf += 35; else if (cyclesTotal >= 2) conf += 24; else if (cyclesTotal >= 1) conf += 12;
-    if (isNum(cal.scaleMPerUnit) && cal.method.indexOf('fallback') < 0) conf += 15;
+    if (WPscale ? true : (isNum(cal.scaleMPerUnit) && cal.method.indexOf('fallback') < 0)) conf += 15;
     if (isNum(symmetry.index)) conf += 15;
+    if (!WPscale) conf = Math.min(conf, 70);
+    const screeningIssues = [];
+    const cameraObliquityDeg = (WPscale && isNum(WP.obliquityDeg)) ? round(WP.obliquityDeg, 1) : null;
+    const footVisPct = (WPscale && isNum(WP.footVisPct)) ? round(WP.footVisPct, 1) : null;
+    if (WPscale && isNum(WP.obliquityDeg) && WP.obliquityDeg > 25) {
+      screeningIssues.push('Camera viewing angle is oblique (' + WP.obliquityDeg.toFixed(0) + '° from side-on). 3D world landmarks reduce this error; interpret angular findings with care.');
+      conf -= 10;
+    }
+    if (panningDetected) {
+      screeningIssues.push('Moving / handheld camera detected (walker stayed near the frame centre). Step length and speed were calculated relative to the hip (compensated).');
+      conf -= 5;
+    }
+    if (WPscale && isNum(WP.footVisPct) && WP.footVisPct < 60) {
+      screeningIssues.push('Foot landmark confidence was low in ' + (100 - WP.footVisPct).toFixed(0) + '% of frames. Foot and ankle findings were dampened.');
+      conf -= 10;
+    }
+    conf = Math.round(clamp(conf, 0, 100));
     const confidence = conf >= 75 ? 'High' : conf >= 50 ? 'Moderate' : 'Low';
+    const screeningQuality = screeningIssues.length ? 'Suboptimal (Perspective/Motion Detected)' : 'Good';
     if (validPct < 70) warnings.push('Pose visibility was low in ' + (100 - validPct).toFixed(0) + '% of frames. Use a clear side view, full body in frame and even lighting.');
     if (cyclesTotal < 2) warnings.push('Only ' + cyclesTotal + ' complete gait cycle(s) detected. For reliable averages, record at least 3 walking trials or one 10 m walk.');
     if (isTreadmill) warnings.push('Treadmill mode: belt speed (' + cal.treadmillKmh + ' km/h) was used as walking speed; stride and step length are derived from it.');
+    if (WPscale) {
+      if (isNum(WP.obliquityDeg) && WP.obliquityDeg > 25) warnings.push('Camera viewing angle: about ' + WP.obliquityDeg.toFixed(0) + '° from side-on. A perpendicular side view gives the best accuracy.');
+      if (panningDetected) warnings.push('Camera panning (moving camera) detected. Hip-relative 3D step length, stride length and speed were used, so the result is compensated.');
+      if (isNum(WP.footVisPct) && WP.footVisPct < 60) warnings.push('Feet were clearly visible in only ' + WP.footVisPct.toFixed(0) + '% of frames. Use contrasting footwear, better light or a closer side view for ankle analysis.');
+    }
     if (isNum(K.ankle.left.rom) && isNum(K.ankle.right.rom) && mean([K.ankle.left.rom, K.ankle.right.rom]) > 55) warnings.push('Foot landmarks were unstable in this recording (ankle motion exceeded physiological limits). Ankle findings are excluded from the clinical interpretation; use a closer, sharper side view for ankle analysis.');
 
     /* ---------------- assemble result ---------------- */
@@ -896,6 +1345,10 @@
       calibration: {
         mode: cal.mode, method: cal.method, heightM: cal.heightM, walkwayM: cal.walkwayM, xA: cal.xA, xB: cal.xB,
         treadmillKmh: isTreadmill ? cal.treadmillKmh : null, scaleMPerUnit: cal.scaleMPerUnit,
+        scaleMode: WPscale ? WPscale.scaleMode : cal.method,
+        kinematicsSpace: WPscale ? 'Sagittal plane, oblique-corrected (3D camera-angle guide)' : '2D image landmarks',
+        distanceMethod: WPscale ? 'Hip-relative corrected step length x cadence / 60' : 'Pelvis image displacement',
+        walkingAxis: WPscale ? [round(WPscale.fwd2DX, 3), round(WPscale.fwd2DY, 3)] : null,
         facing: facing, distanceCoveredM: round(distance, 2), walkDuration_s: round(walkDur, 2)
       },
       quality: {
@@ -903,6 +1356,10 @@
         meanVisibility: round(mean(Array.prototype.slice.call(S.vis, 0, n)), 3),
         cyclesLeft: cyclesL.length, cyclesRight: cyclesR.length, cyclesTotal: cyclesTotal,
         confidence: confidence, confidenceScore: conf,
+        screeningQuality: screeningQuality, screeningIssues: screeningIssues,
+        cameraObliquityDeg: cameraObliquityDeg, cameraViewAngleText: isNum(cameraObliquityDeg) ? (cameraObliquityDeg < 5 ? 'Side-on (0–5°)' : cameraObliquityDeg.toFixed(0) + '° oblique from side-on') : 'Not available',
+        panningDetected: panningDetected, footVisibilityPct: footVisPct,
+        filterCutoffHz: WPscale ? round(WP.cutoffHz, 2) : null, filterOrder: WPscale ? 'Zero-lag 4th-order Butterworth' : null,
         warnings: warnings, aspect: round(aspect, 4)
       },
       spatiotemporal: {
@@ -921,10 +1378,13 @@
         doubleSupportPct: round(dblPct, 1),
         singleSupportPct: { left: round(singleLp, 1), right: round(singleRp, 1) },
         distance_m: round(distance, 2), walkDuration_s: round(walkDur, 2),
+        method: WPscale ? 'Hip-relative 3D step length at heel strike; speed = step length x cadence / 60' : 'Pelvis image displacement',
+        pelvisImageDistance_m: round(pelvisImageDistance, 2),
         speedSeries: { t: tGrid, v: speedSeries }
       },
       kinematics: K2,
       curves: curves,
+      motion3d: motion3d,
       symmetry: {
         ssi: round(symmetry.ssi, 3), strideLengthRatio: round(symmetry.strideLengthRatio, 3), asymmetryPct: round(symmetry.asymmetryPct, 1),
         stepLengthRatio: round(symmetry.stepLengthRatio, 3), stepAsymPct: round(symmetry.stepAsymPct, 1),

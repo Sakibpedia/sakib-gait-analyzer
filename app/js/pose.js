@@ -22,10 +22,10 @@ export async function ensurePose(onStatus) {
       return vision.PoseLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: modelPath, delegate: delegateName },
         runningMode: 'VIDEO',
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.5,
-        minPosePresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5
+        numPoses: 3,
+        minPoseDetectionConfidence: 0.3,
+        minPosePresenceConfidence: 0.3,
+        minTrackingConfidence: 0.3
       });
     };
     try {
@@ -43,20 +43,47 @@ export async function ensurePose(onStatus) {
   catch (e) { loading = null; throw e; }
 }
 
-/** Detect one pose. Returns Array(33) of [x, y, visibility] in normalized image coordinates, or null. */
-export function detect(source, timestampMs) {
-  if (!landmarker) return null;
+/** Detect up to 3 poses in one frame. Returns array (possibly empty) of
+ * { landmarks: Array(33) of [x, y, visibility] (image),
+ *   world: Array(33) of [x, y, z, visibility] (metres, origin at hip centre) | null }. */
+export function detectAll(source, timestampMs) {
+  if (!landmarker) return [];
   clock = Math.max(clock + 1, Math.round(timestampMs));
   const res = landmarker.detectForVideo(source, clock);
-  if (!res || !res.landmarks || !res.landmarks.length) return null;
-  const lm = res.landmarks[0];
-  if (!lm || lm.length < 33) return null;
-  const pts = new Array(33);
-  for (let i = 0; i < 33; i++) {
-    const l = lm[i];
-    pts[i] = [l.x, l.y, l.visibility === undefined ? (l.presence === undefined ? 1 : l.presence) : l.visibility];
+  const out = [];
+  if (!res || !res.landmarks || !res.landmarks.length) return out;
+  for (let p = 0; p < res.landmarks.length; p++) {
+    const lm = res.landmarks[p];
+    if (!lm || lm.length < 33) continue;
+    const pts = new Array(33);
+    for (let i = 0; i < 33; i++) {
+      const l = lm[i];
+      pts[i] = [l.x, l.y, l.visibility === undefined ? (l.presence === undefined ? 1 : l.presence) : l.visibility];
+    }
+    let world = null;
+    const wl = res.worldLandmarks && res.worldLandmarks[p];
+    if (wl && wl.length >= 33) {
+      world = new Array(33);
+      for (let i = 0; i < 33; i++) {
+        const w = wl[i];
+        world[i] = [w.x, w.y, w.z, pts[i][2]];
+      }
+    }
+    out.push({ landmarks: pts, world: world });
   }
-  return pts;
+  return out;
+}
+
+/** Detect the first/primary pose. Returns { landmarks, world } or null. */
+export function detectFull(source, timestampMs) {
+  const all = detectAll(source, timestampMs);
+  return all.length ? all[0] : null;
+}
+
+/** Detect one pose. Returns Array(33) of [x, y, visibility] in normalized image coordinates, or null. */
+export function detect(source, timestampMs) {
+  const r = detectFull(source, timestampMs);
+  return r ? r.landmarks : null;
 }
 
 /** Advance the internal video clock so a new recording/analysis run never sends decreasing timestamps. */

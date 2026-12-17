@@ -1,7 +1,7 @@
 {
   "name": "sakib-gait-analyzer",
   "productName": "Sakib Gait Analyzer",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Sakib Gait Analyzer - AI video-based gait and movement pattern analysis for physiotherapy and clinical assessment. Copyright © 2026 S M Nazmuz Sakib. Inspired by the undergraduate thesis of S M Nazmuz Sakib.",
   "main": "electron/main.cjs",
   "author": "S M Nazmuz Sakib",

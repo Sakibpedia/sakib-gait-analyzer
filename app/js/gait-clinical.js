@@ -12,11 +12,14 @@
   function fmt(v, d) { return isNum(v) ? Number(v).toFixed(d === undefined ? 2 : d) : '—'; }
   function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 
-  const SEV_W = { mild: 4, moderate: 10, severe: 18, info: 0 };
+  /* v2.0: bounded-credit severity weights (mild / moderate / severe) */
+  const SEV_W = { mild: 3.5, moderate: 8, severe: 13, info: 0 };
   const SEV_RANK = { info: 0, mild: 1, moderate: 2, severe: 3 };
 
   function evaluate(a) {
     const st = a.spatiotemporal, K = a.kinematics, sy = a.symmetry, va = a.variability, cal = a.calibration, norm = a.NORMS || (global.GaitCore && global.GaitCore.NORMS);
+    const q = a.quality || {};
+    const qualitySuboptimal = /Suboptimal/i.test(q.screeningQuality || '');
     const H = cal.heightM || 1.70;
     const flags = [];
     function add(category, parameter, observed, expected, severity, significance, advice) {
@@ -375,25 +378,38 @@
     /* crouch */
     if (isNum(kneeMinM) && kneeMinM > 12) ev('crouch', P('crouch')[0], 1.5 + kneeMinM / 20, 'Knee remains flexed (minimum ' + fmt(kneeMinM, 0) + '°)', P('crouch')[1]);
 
+    /* v2.0 cross-check: unilateral neurological pattern needs concordant unilateral
+       kinematic evidence. If bilateral knee and ankle ROM symmetry are both > 90/100
+       and arm swing is symmetric, do not flag a hemiparetic pattern. */
+    const romSymBilateral = isNum(sy.kneeRomSI) && isNum(sy.ankleRomSI) && sy.kneeRomSI > 90 && sy.ankleRomSI > 90;
+    const armAsymMarked = isNum(tr.armAsymPct) && tr.armAsymPct > 25;
     const impressions = Object.keys(patterns).map(function (k) { return patterns[k]; })
       .filter(function (p) { return p.score >= 2.4; })
+      .filter(function (p) { return !(p.id === 'hemiparetic' && romSymBilateral && !armAsymMarked); })
       .sort(function (x, y) { return y.score - x.score; })
       .slice(0, 3)
-      .map(function (p) { return { id: p.id, name: p.name, description: p.description, evidence: p.evidence, confidence: Math.round(clamp(42 + p.score * 10, 40, 95)) }; });
+      .map(function (p) {
+        /* bounded confidence curve; dampened when screening quality is suboptimal */
+        let c = 40 + 55 * (1 - Math.exp(-p.score / 6));
+        if (qualitySuboptimal) c *= 0.85;
+        return { id: p.id, name: p.name, description: p.description, evidence: p.evidence, confidence: Math.round(clamp(c, 40, 88)) };
+      });
 
     /* ===================== SCORE & CLASSIFICATION ===================== */
-    let score = 100;
+    /* v2.0 bounded score: weighted exponential decay (never collapses to 0 from one noisy parameter) */
+    let penalty = 0;
     let hasModerate = false, hasSevere = false;
     flags.forEach(function (f) {
-      score -= (SEV_W[f.severity] || 0);
+      penalty += (SEV_W[f.severity] || 0);
       if (f.severity === 'moderate') hasModerate = true;
       if (f.severity === 'severe') hasSevere = true;
     });
+    let score = Math.round(100 * Math.exp(-penalty / 65));
     score = Math.round(clamp(score, 0, 100));
     if (!isNum(speed) && !isNum(cad) && !isNum(kneeRomM)) score = Math.min(score, 55);
     const isNormal = score >= 85 && !hasModerate && !hasSevere;
     const label = isNormal ? 'Normal gait' : 'Abnormal gait';
-    const abnormalProb = isNormal ? Math.round(clamp(100 - score, 2, 15)) : Math.round(clamp(100 - score + (hasSevere ? 6 : 0), 55, 98));
+    const abnormalProb = isNormal ? Math.round(clamp(100 - score, 2, 15)) : Math.round(clamp(100 - score, 35, 92));
 
     /* fall risk */
     let risk = 0;
@@ -455,11 +471,13 @@
     const overall = score;
     const N = {};
     let top = impressions.length ? impressions[0] : null;
-    N.summary = 'Automated two-dimensional video gait analysis was performed for ' + patientName + '. ' +
+    N.summary = 'Automated three-dimensional (3D world-landmark) video gait analysis was performed for ' + patientName + '. ' +
       (isNum(speed) ? 'Comfortable walking speed was ' + fmt(speed, 2) + ' m/s (' + fmt(speed * 3.6, 1) + ' km/h) with a cadence of ' + fmt(cad, 0) + ' steps/min, stride length of ' + fmt(strideM, 2) + ' m and step length of ' + fmt(stepM, 2) + ' m. ' : 'Spatiotemporal parameters were partially available. ') +
       'The overall Gait Health Score is ' + overall + '/100 and the pattern is classified as ' + label.toLowerCase() + ' (probability of abnormality ' + abnormalProb + '%). ' +
       (top ? 'The leading clinical impression is a ' + top.name.toLowerCase() + ' (confidence ' + top.confidence + '%).' : 'No specific pathological gait pattern was identified.') +
-      ' Estimated fall risk is ' + fallRisk.toLowerCase() + '.';
+      ' Estimated fall risk is ' + fallRisk.toLowerCase() + '. ' +
+      'Screening quality: ' + (q.screeningQuality || 'Good') + '.';
+
 
     const slopeWord = function (v, lo, hi) { return v < lo ? 'below' : v > hi ? 'above' : 'within'; };
     N.spatiotemporal = isNum(speed) ?
@@ -487,7 +505,7 @@
       : 'Pattern interpretation: no specific pathological gait pattern reached the recognition threshold. Findings should be interpreted together with the clinical examination.';
     if (flags.length === 0) N.impression += ' No gait parameter fell outside its reference range.';
 
-    N.limitations = 'This analysis uses a single 2D camera and markerless pose estimation. It estimates sagittal-plane kinematics and spatiotemporal parameters; it does not measure frontal-plane pelvic drop, ground reaction forces or joint moments. Accuracy depends on camera alignment (perpendicular to the walkway, about 1 m high), full-body visibility, lighting and scale calibration. Results support — and do not replace — assessment by a qualified physiotherapist or physician.';
+    N.limitations = 'This analysis uses a single camera and markerless pose estimation. Version 2.0 uses MediaPipe 3D world landmarks (metres, origin at the hip centre), a zero-lag 4th-order Butterworth low-pass filter (6 Hz for normal frame rates), a visibility gate for the feet, dynamic per-frame stature scaling, and hip-relative step length (distance between the ankles at heel strike) with speed = step length × cadence ÷ 60. This compensates for camera panning (moving camera / treadmill-like video) and 45° oblique views. A recording quality gate reports camera viewing angle, panning and foot visibility, and dampens confidence and probabilities when quality is suboptimal. It does not measure frontal-plane pelvic drop, ground reaction forces or joint moments. Results support — and do not replace — assessment by a qualified physiotherapist or physician.';
 
     /* ===================== RESULT ===================== */
     const out = {
